@@ -22,6 +22,8 @@ you play.
 - **FPS lock**, so the game runs exactly at the target:
   - **Steam** – Steam's own frame limiter (gamescope), switched on for the game and restored when it closes.
   - **MangoHud** – an invisible MangoHud layer inside the game; turns on, off or to a new value with the game running.
+    Its **lock type** can be chosen: *Early* (waits before showing each frame: the most even frame pacing, a little
+    more input delay; the default) or *Late* (waits after: the lowest input delay, MangoHud's own default).
   - **Game** – leave it to the game's own limiter.
 - **Learning.** The clocks found are remembered per game, so the next session starts right there.
 - **Live status** in the panel: FPS, target, CPU and GPU clocks and GPU load.
@@ -81,13 +83,13 @@ FPS lock (Yakuza, fixed clocks, 30 FPS): the game's own cap 9.71 W, MangoHud 9.5
 ## Install
 
 1. In Decky's settings, turn on *Developer mode*.
-2. In *Developer*, use *Install plugin from URL* with the link of `Aparejo-v0.2.7.zip` from the
+2. In *Developer*, use *Install plugin from URL* with the link of `Aparejo-v0.2.8.zip` from the
    [latest release](../../releases/latest).
 
 Or by hand, from a terminal on the device:
 
 ```bash
-unzip Aparejo-v0.2.7.zip -d /tmp/aparejo
+unzip Aparejo-v0.2.8.zip -d /tmp/aparejo
 sudo cp -r /tmp/aparejo/Aparejo ~/homebrew/plugins/
 sudo systemctl restart plugin_loader
 ```
@@ -96,7 +98,8 @@ sudo systemctl restart plugin_loader
 
 1. Start a game and open the Aparejo panel in the quick access menu.
 2. Turn on **Own settings**, choose **Automatic → CPU + GPU** and an **FPS target** (30 is a good start).
-3. Pick how to **lock the FPS**: Steam, MangoHud or the game itself.
+3. Pick how to **lock the FPS**: Steam, MangoHud or the game itself. With MangoHud, also pick its **lock type**
+   (*Early* for the smoothest pacing, *Late* for the lowest input delay).
 4. Play. In a minute or two the status box shows *stable* and the clocks it found.
 
 The CPU and GPU sliders below are the **ceilings and floor** the automatic mode works within. Keep the CPU ceilings

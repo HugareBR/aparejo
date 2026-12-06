@@ -1015,11 +1015,20 @@ def mangohud_fps(cfg):
     return (fps_target(cfg) or 0) if limiter_of(cfg) == "mangohud" else 0
 
 
-def write_mangohud_conf(appid, fps):
+MANGOHUD_METHODS = ("early", "late")
+
+
+def mangohud_method(cfg):
+    """fps_limit_method: early (sleeps before present, evenest frame times) or late (after present, least latency)."""
+    value = cfg.get("mh_method") if isinstance(cfg, dict) else None
+    return value if value in MANGOHUD_METHODS else "early"
+
+
+def write_mangohud_conf(appid, fps, method="early"):
     """The MangoHud layer is loaded in every game that has a profile (MANGOHUD=1 in its launch options, added by
     the panel), draws nothing (Steam's overlay is mangoapp) and only limits the FPS. It re-reads this file when it
     changes, so the lock goes on, off or to a new value with the game running; 0 = no limit."""
-    text = f"no_display\nfps_limit={int(fps)}\nfps_limit_method=early\n"
+    text = f"no_display\nfps_limit={int(fps)}\nfps_limit_method={method}\n"
     path = mangohud_conf(appid)
     if read(path) == text.strip():
         return
@@ -1073,7 +1082,7 @@ class FpsLimiter:
         kind = limiter_of(cfg) if appid and fps else "off"
         try:
             if appid:
-                write_mangohud_conf(appid, mangohud_fps(cfg))
+                write_mangohud_conf(appid, mangohud_fps(cfg), mangohud_method(cfg))
             if self.last_appid and self.last_appid != appid:
                 write_mangohud_conf(self.last_appid, 0)  # profile turned off with the game running: lock off
         except OSError as exc:
@@ -1380,9 +1389,11 @@ class Plugin:
         clean["mode"] = mode
         if cfg.get("limiter") in LIMITERS:
             clean["limiter"] = cfg["limiter"]
+        if cfg.get("mh_method") in MANGOHUD_METHODS:
+            clean["mh_method"] = cfg["mh_method"]
         # the layer reads it when the game starts and live after: it must exist before the next launch
         try:
-            await asyncio.to_thread(write_mangohud_conf, appid, mangohud_fps(clean))
+            await asyncio.to_thread(write_mangohud_conf, appid, mangohud_fps(clean), mangohud_method(clean))
         except OSError as exc:
             decky.logger.warning(f"mangohud config: {exc}")
         # learned floors are the backend's: keep the stored ones (the panel may hold an older copy)
@@ -1421,7 +1432,7 @@ class Plugin:
         for appid, cfg in self.games.items():
             if str(appid).isdigit():
                 try:
-                    write_mangohud_conf(appid, mangohud_fps(cfg))
+                    write_mangohud_conf(appid, mangohud_fps(cfg), mangohud_method(cfg))
                 except OSError as exc:
                     decky.logger.warning(f"mangohud config: {exc}")
         self.task = asyncio.get_event_loop().create_task(self.loop())

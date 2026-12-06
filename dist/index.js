@@ -39,6 +39,7 @@ const STRINGS = {
         auto_label: "Automatic", fps_label: "FPS target: {0}", fps_none: "FPS target: none",
         fps_desc_on: "Clocks go down to the lowest that holds this target.", fps_desc_off: "No target: the GPU only follows how busy it is.",
         lock_label: "Lock FPS with",
+        mh_method_label: "MangoHud lock type", mhm_early: "Early: waits before showing each frame. The most even frame pacing (smoothest picture), with a little more input delay. Recommended.", mhm_late: "Late: waits after showing each frame. The lowest input delay, but frame times can be a little less even (MangoHud's own default).",
         status_fps: "{0} FPS  ·  target {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1}% busy", applying: "Applying…",
         note_fpserr: "FPS target has no effect: {0}",
         note_mh_pending: "MangoHud isn't loaded in this game yet: restart the game once. Until then Steam's limiter holds the FPS.",
@@ -66,6 +67,7 @@ const STRINGS = {
         auto_label: "Automático", fps_label: "Meta de FPS: {0}", fps_none: "Meta de FPS: sem meta",
         fps_desc_on: "Os clocks descem até o menor que segura essa meta.", fps_desc_off: "Sem meta: a GPU segue só o quanto está ocupada.",
         lock_label: "Travar FPS pelo",
+        mh_method_label: "Tipo de trava do MangoHud", mhm_early: "Early: espera antes de mostrar cada quadro. Ritmo de quadros mais regular (imagem mais lisa), com um pouco mais de atraso nos comandos. Recomendado.", mhm_late: "Late: espera depois de mostrar cada quadro. Menor atraso nos comandos, mas o ritmo dos quadros pode ficar um pouco menos regular (padrão do próprio MangoHud).",
         status_fps: "{0} FPS  ·  meta {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1}% ocupada", applying: "Aplicando…",
         note_fpserr: "Meta de FPS sem efeito: {0}",
         note_mh_pending: "O MangoHud ainda não está carregado neste jogo: reabra o jogo uma vez. Até lá, a trava do Steam segura o FPS.",
@@ -93,6 +95,7 @@ const STRINGS = {
         auto_label: "Automático", fps_label: "Objetivo de FPS: {0}", fps_none: "Objetivo de FPS: ninguno",
         fps_desc_on: "Los relojes bajan hasta el mínimo que mantiene este objetivo.", fps_desc_off: "Sin objetivo: la GPU solo sigue cuán ocupada está.",
         lock_label: "Limitar FPS con",
+        mh_method_label: "Tipo de límite de MangoHud", mhm_early: "Early: espera antes de mostrar cada fotograma. El ritmo de fotogramas más regular (imagen más fluida), con algo más de retraso de entrada. Recomendado.", mhm_late: "Late: espera después de mostrar cada fotograma. El menor retraso de entrada, pero el ritmo puede ser algo menos regular (predeterminado de MangoHud).",
         status_fps: "{0} FPS  ·  objetivo {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1}% ocupada", applying: "Aplicando…",
         note_fpserr: "El objetivo de FPS no tiene efecto: {0}",
         note_mh_pending: "MangoHud aún no está cargado en este juego: reinicia el juego una vez. Mientras tanto, el limitador de Steam mantiene los FPS.",
@@ -120,6 +123,7 @@ const STRINGS = {
         auto_label: "Automatique", fps_label: "Objectif FPS : {0}", fps_none: "Objectif FPS : aucun",
         fps_desc_on: "Les fréquences descendent jusqu'à la plus basse qui tient cet objectif.", fps_desc_off: "Sans objectif : le GPU suit seulement sa charge.",
         lock_label: "Limiter les FPS avec",
+        mh_method_label: "Type de limite MangoHud", mhm_early: "Early : attend avant d'afficher chaque image. Rythme d'images le plus régulier (image plus fluide), avec un peu plus de latence. Recommandé.", mhm_late: "Late : attend après avoir affiché chaque image. Latence la plus faible, mais le rythme peut être un peu moins régulier (défaut de MangoHud).",
         status_fps: "{0} FPS  ·  objectif {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1} % occupé", applying: "Application…",
         note_fpserr: "L'objectif FPS est sans effet : {0}",
         note_mh_pending: "MangoHud n'est pas encore chargé dans ce jeu : relancez le jeu une fois. D'ici là, le limiteur de Steam tient les FPS.",
@@ -147,6 +151,7 @@ const STRINGS = {
         auto_label: "Automatik", fps_label: "FPS-Ziel: {0}", fps_none: "FPS-Ziel: keins",
         fps_desc_on: "Die Takte sinken bis zum niedrigsten, der dieses Ziel hält.", fps_desc_off: "Ohne Ziel folgt die GPU nur ihrer Auslastung.",
         lock_label: "FPS begrenzen mit",
+        mh_method_label: "MangoHud-Begrenzungsart", mhm_early: "Early: wartet vor dem Anzeigen jedes Bildes. Gleichmäßigste Bildzeiten (flüssigstes Bild), etwas mehr Eingabeverzögerung. Empfohlen.", mhm_late: "Late: wartet nach dem Anzeigen jedes Bildes. Geringste Eingabeverzögerung, Bildzeiten etwas weniger gleichmäßig (MangoHud-Standard).",
         status_fps: "{0} FPS  ·  Ziel {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1} % ausgelastet", applying: "Wird angewendet…",
         note_fpserr: "FPS-Ziel ohne Wirkung: {0}",
         note_mh_pending: "MangoHud ist in diesem Spiel noch nicht geladen: Spiel einmal neu starten. Bis dahin hält Steams Begrenzer die FPS.",
@@ -174,6 +179,7 @@ const STRINGS = {
         auto_label: "Automatico", fps_label: "Obiettivo FPS: {0}", fps_none: "Obiettivo FPS: nessuno",
         fps_desc_on: "Le frequenze scendono fino alla più bassa che mantiene questo obiettivo.", fps_desc_off: "Senza obiettivo la GPU segue solo il proprio carico.",
         lock_label: "Limita FPS con",
+        mh_method_label: "Tipo di limite MangoHud", mhm_early: "Early: attende prima di mostrare ogni fotogramma. Ritmo dei fotogrammi più regolare (immagine più fluida), con un po' più di ritardo dei comandi. Consigliato.", mhm_late: "Late: attende dopo aver mostrato ogni fotogramma. Ritardo dei comandi minimo, ma il ritmo può essere un po' meno regolare (predefinito di MangoHud).",
         status_fps: "{0} FPS  ·  obiettivo {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1}% occupata", applying: "Applicazione…",
         note_fpserr: "L'obiettivo FPS non ha effetto: {0}",
         note_mh_pending: "MangoHud non è ancora caricato in questo gioco: riavvia il gioco una volta. Fino ad allora il limitatore di Steam tiene gli FPS.",
@@ -201,6 +207,7 @@ const STRINGS = {
         auto_label: "Автоматика", fps_label: "Цель FPS: {0}", fps_none: "Цель FPS: нет",
         fps_desc_on: "Частоты опускаются до минимальных, при которых держится эта цель.", fps_desc_off: "Без цели GPU следит только за своей загрузкой.",
         lock_label: "Ограничивать FPS через",
+        mh_method_label: "Тип ограничения MangoHud", mhm_early: "Early: ждёт перед показом каждого кадра. Самая ровная подача кадров (самая плавная картинка), чуть больше задержка ввода. Рекомендуется.", mhm_late: "Late: ждёт после показа каждого кадра. Минимальная задержка ввода, но кадры могут идти чуть менее ровно (по умолчанию в MangoHud).",
         status_fps: "{0} FPS  ·  цель {1}  ·  {2}", status_cpu: "CPU {0} МГц", status_gpu: "GPU {0} МГц  ·  загрузка {1}%", applying: "Применяется…",
         note_fpserr: "Цель FPS не действует: {0}",
         note_mh_pending: "MangoHud ещё не загружен в эту игру: перезапустите игру один раз. До тех пор FPS держит ограничитель Steam.",
@@ -228,6 +235,7 @@ const STRINGS = {
         auto_label: "自動", fps_label: "目標 FPS：{0}", fps_none: "目標 FPS：なし",
         fps_desc_on: "この目標を保てる最低のクロックまで下げます。", fps_desc_off: "目標なし：GPU は使用率だけを見ます。",
         lock_label: "FPS の制限方法",
+        mh_method_label: "MangoHud の制限タイプ", mhm_early: "Early：各フレームを表示する前に待機。フレーム間隔が最も均一（最も滑らか）で、入力遅延はやや増えます。推奨。", mhm_late: "Late：各フレームを表示した後に待機。入力遅延は最小ですが、フレーム間隔がやや不均一になることがあります（MangoHud の既定）。",
         status_fps: "{0} FPS  ·  目標 {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  使用率 {1}%", applying: "適用中…",
         note_fpserr: "目標 FPS が効いていません：{0}",
         note_mh_pending: "このゲームにはまだ MangoHud が読み込まれていません。ゲームを一度再起動してください。それまでは Steam のリミッターが FPS を保ちます。",
@@ -255,6 +263,7 @@ const STRINGS = {
         auto_label: "자동", fps_label: "목표 FPS: {0}", fps_none: "목표 FPS: 없음",
         fps_desc_on: "이 목표를 유지하는 가장 낮은 클럭까지 내립니다.", fps_desc_off: "목표 없음: GPU는 사용률만 따릅니다.",
         lock_label: "FPS 제한 방식",
+        mh_method_label: "MangoHud 제한 유형", mhm_early: "Early: 각 프레임을 표시하기 전에 대기. 프레임 간격이 가장 고르고(가장 부드러움) 입력 지연이 약간 늘어납니다. 권장.", mhm_late: "Late: 각 프레임을 표시한 후에 대기. 입력 지연이 가장 적지만 프레임 간격이 조금 덜 고를 수 있습니다(MangoHud 기본값).",
         status_fps: "{0} FPS  ·  목표 {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  사용률 {1}%", applying: "적용 중…",
         note_fpserr: "목표 FPS가 적용되지 않음: {0}",
         note_mh_pending: "이 게임에는 아직 MangoHud가 로드되지 않았습니다. 게임을 한 번 다시 시작하세요. 그동안은 Steam 제한이 FPS를 유지합니다.",
@@ -282,6 +291,7 @@ const STRINGS = {
         auto_label: "自动", fps_label: "目标 FPS：{0}", fps_none: "目标 FPS：无",
         fps_desc_on: "频率会降到能维持此目标的最低值。", fps_desc_off: "无目标：GPU 只根据占用率调整。",
         lock_label: "FPS 限制方式",
+        mh_method_label: "MangoHud 限制类型", mhm_early: "Early：在显示每一帧之前等待。帧间隔最均匀（画面最流畅），输入延迟略高。推荐。", mhm_late: "Late：在显示每一帧之后等待。输入延迟最低，但帧间隔可能略不均匀（MangoHud 默认）。",
         status_fps: "{0} FPS  ·  目标 {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  占用 {1}%", applying: "正在应用…",
         note_fpserr: "目标 FPS 未生效：{0}",
         note_mh_pending: "此游戏尚未加载 MangoHud：请重启游戏一次。在此之前由 Steam 限制器维持 FPS。",
@@ -327,7 +337,15 @@ const limiterOptions = () => [
     { data: "mangohud", label: "MangoHud" },
     { data: "off", label: t("lim_off") },
 ];
-const limiterOf = (cfg) => (cfg && LIMITER_IDS.includes(cfg.limiter) ? cfg.limiter : "gamescope");const MH_RX = /MANGOHUD=1 MANGOHUD_CONFIGFILE=\S+ ?/g;
+const limiterOf = (cfg) => (cfg && LIMITER_IDS.includes(cfg.limiter) ? cfg.limiter : "gamescope");
+// MangoHud's fps_limit_method (0.8.4 on the Odin has only these two)
+const MH_METHOD_IDS = ["early", "late"];
+const mhMethodOptions = () => [
+    { data: "early", label: "Early" },
+    { data: "late", label: "Late" },
+];
+const mhMethodOf = (cfg) => (cfg && MH_METHOD_IDS.includes(cfg.mh_method) ? cfg.mh_method : "early");
+const MH_RX = /MANGOHUD=1 MANGOHUD_CONFIGFILE=\S+ ?/g;
 
 // The game's launch options through Steam's own API (the way its Properties page reads them).
 function launchOptions(appid) {
@@ -626,6 +644,13 @@ function Content() {
                     label: t("lock_label"), description: t("limtxt_" + lim), options: limiterOptions(), value: lim,
                     onChange: (l) => save({ limiter: l }),
                 }, "limiter"));
+                if (lim === "mangohud") {
+                    const mhm = mhMethodOf(cfg);
+                    main.push(h(ChoiceSlider, {
+                        label: t("mh_method_label"), description: t("mhm_" + mhm), options: mhMethodOptions(), value: mhm,
+                        onChange: (m) => save({ mh_method: m }),
+                    }, "mh_method"));
+                }
             }
         }
 
