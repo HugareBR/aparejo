@@ -25,7 +25,15 @@ you play.
     Its **lock type** can be chosen: *Early* (waits before showing each frame: the most even frame pacing, a little
     more input delay; the default) or *Late* (waits after: the lowest input delay, MangoHud's own default).
   - **Game** – leave it to the game's own limiter.
-- **Learning.** The clocks found are remembered per game, so the next session starts right there.
+  The lock and the target work in every mode, fixed clocks included.
+- **CPU cores.** Choose which cores each game may use, with one tap (all, the big ones + 2, only the big ones) or
+  core by core on a small map that shows how busy each one is. Core 0 cannot be switched off by the system, so there
+  the game is only kept away from it. Every core comes back when the game closes. In the automatic CPU modes Aparejo
+  can also decide by itself: a game that misses its target while the GPU waits is tried on fewer cores, and a game
+  that holds it is checked for spare cores that only waste power. Cores stay off only when that is measured to help.
+- **Learning.** The clocks found are remembered per game, so the next session starts close to them.
+- **Updates.** Aparejo looks for a new release once a day (this can be turned off) and shows a button that installs
+  it through Decky. The download is checked against the SHA-256 published by GitHub.
 - **Live status** in the panel: FPS, target, CPU and GPU clocks and GPU load.
 - **10 languages** (English, Português, Español, Français, Deutsch, Italiano, Русский, 日本語, 한국어, 中文),
   picked from Steam's language.
@@ -58,6 +66,13 @@ The two Yakuza runs are 60–120 s windows from separate sessions on the same ni
 
 FPS lock (Yakuza, fixed clocks, 30 FPS): the game's own cap 9.71 W, MangoHud 9.56 W, same frame pacing.
 
+**0.3.0 against 0.2.8, same session** (2026-12-21, camera turning in place)
+
+| Game | Power 0.2.8 → 0.3.0 | FPS | Frames over 50 ms |
+|---|---|---|---|
+| Judgment, 30 FPS (150 s runs) | 6.70 W → 6.06 and 5.90 W | 30.0 in both | none in either |
+| Far Cry 3, 60 FPS (one pair) | 6.94 W → 6.47 W | 60.0 in both | none in either |
+
 ## How it works
 
 - **Frame times.** Aparejo reads the frame times gamescope already sends to the Steam performance overlay
@@ -66,10 +81,14 @@ FPS lock (Yakuza, fixed clocks, 30 FPS): the game's own cap 9.71 W, MangoHud 9.5
   It goes up at once when load rises and down one step at a time; each step down is checked against the frames a few
   seconds later and undone, with a temporary floor, if the game got slower or hitched. A per-clock hitch counter and a
   guard against the driver's short fence-deadline boosts keep it from bouncing.
-- **CPU.** After the GPU settles, the CPU frequency caps are lowered one step at a time (small cores first, then big
-  cores), each step judged on 8 s of frames. A step that costs FPS or stutter is undone and becomes that cluster's
-  floor. While holding, the FPS is checked every second: a slip raises the CPU at once; a big drop goes back to the
-  ceilings and searches again. The search is retried later only in normal-weight scenes (never in pause menus).
+- **CPU.** Small and big cores come down together, one step every few seconds, because lowering only one of the two
+  saves next to nothing: the scheduler moves the main thread to whichever is faster. The frames are checked four
+  times a second. The clocks then rest two steps above the lowest ones that held, so a heavier moment has room.
+  A slip raises them at once, a big drop goes straight to the ceilings, and a step that failed is left alone for a
+  while (3 min, growing to 30). A single long frame is taken as loading, not as a lack of clocks. No automatic can
+  foresee a sudden heavy scene, so a rare short dip is still possible; for none at all use fixed clocks.
+- **CPU load.** CPU use is measured per core and per thread. How busy a thread looks does not decide the clocks:
+  many games spin while they wait for the next frame. The frames decide.
 - **Target relative to the game.** If a game cannot reach the target even at full clocks, Aparejo aims at what the
   game actually does instead, so it still saves power without making it slower.
 - **Clean exit.** When the game closes, Armada's power profile and Steam's limiter settings are put back.
@@ -83,13 +102,13 @@ FPS lock (Yakuza, fixed clocks, 30 FPS): the game's own cap 9.71 W, MangoHud 9.5
 ## Install
 
 1. In Decky's settings, turn on *Developer mode*.
-2. In *Developer*, use *Install plugin from URL* with the link of `Aparejo-v0.2.8.zip` from the
+2. In *Developer*, use *Install plugin from URL* with the link of `Aparejo-v0.3.0.zip` from the
    [latest release](../../releases/latest).
 
 Or by hand, from a terminal on the device:
 
 ```bash
-unzip Aparejo-v0.2.8.zip -d /tmp/aparejo
+unzip Aparejo-v0.3.0.zip -d /tmp/aparejo
 sudo cp -r /tmp/aparejo/Aparejo ~/homebrew/plugins/
 sudo systemctl restart plugin_loader
 ```
@@ -111,6 +130,8 @@ at Armada's defaults: higher ceilings only make the search start higher.
 - MangoHud is added to a game's launch options when its profile is made; it works from the next launch of that game.
 - Under Steam's limiter the frame-time spikes gamescope reports are not trusted, so stutter detection relies on FPS
   and the 97th percentile there.
+- Fewer cores do not always use less power: the ones left have to work faster. On the games measured the difference
+  was small.
 - Tested on one device (AYN Odin 3, Armada OS). Reports from other setups are welcome.
 
 ## License

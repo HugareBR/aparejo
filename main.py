@@ -4,19 +4,27 @@ Armada's power profiles (Armada Control > Power) are global. While a game that h
 caps are written over the profile's (scaling_max_freq per CPU policy, GPU devfreq max/min; group wheel can write
 them). When the game exits, armada-powerd reloads and puts the active profile back.
 
-Per game, `mode` picks what is automatic: "off" (fixed caps), "gpu" (GpuAuto), "cpu" (FpsAuto) or "both". The CPU
+Per game, `mode` picks what is automatic: "off" (fixed caps), "gpu" (GpuAuto), "cpu" (CpuAuto) or "both". The CPU
 needs an FPS target (`fps_target`); the GPU uses one when set, to check that each step down keeps the frames.
+The FPS lock (`limiter`) holds the game at `fps_target` in every mode, fixed clocks included. `cores_off` are CPU
+cores turned off while the game runs; with `cores_auto` CoreAuto also turns off the ones whose absence is measured
+to save power without costing frames.
 """
 import asyncio
 import collections
+import hashlib
+import io
 import json
 import os
 import re
 import select
+import statistics
 import struct
 import subprocess
 import threading
 import time
+import urllib.request
+import zipfile
 
 import decky
 
@@ -30,6 +38,9 @@ _RX_APPID = re.compile(rb"AppId=(\d+)")
 _RX_POLICY = re.compile(r"^policy(\d+)$")
 _RX_ENGINE = re.compile(r"drm-engine-gpu:\s*(\d+)")
 _RX_CLIENT = re.compile(r"drm-client-id:\s*(\d+)")
+_RX_CYCLES = re.compile(r"drm-cycles-gpu:\s*(\d+)")
+CPU_SYS = "/sys/devices/system/cpu"
+POWER = "/sys/class/power_supply"
 
 
 def read(path, default=""):
@@ -108,6 +119,317 @@ def cpu_policies():
     return out
 
 
+class Cores:
+    """Turns CPU cores off and on (hotplug), always leaving the game MIN_ON cores. Core 0 is never unplugged: the
+    system keeps it, and "off" only keeps the game's threads out of it (affinity), so a game can be left with nothing
+    but the big cores. What is off by our hand is written to MARK first, so cores left off by a crash come back when the plugin starts again."""
+    MIN_ON = 2
+    MARK = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "cores-off")
+
+    def __init__(self):
+        self.off = set()
+        self.ban = set()   # cores the game's threads are kept out of: everything asked for, once core 0 is in it
+        self.had = {}      # thread -> (its start time, the cores it had), only when not all of them
+        self.noted = False
+        self.unpin = False
+        self.procs = tuple  # gives the game's processes
+        self.failed = {}  # cpu -> monotonic time the kernel refused it
+        left = ints(read(self.MARK))
+        if left:
+            decky.logger.info(f"cores {left} were left off: turning them on")
+            self.off = set(left)
+            self.apply(())
+
+    @staticmethod
+    def present():
+        return parse_cpus(read(os.path.join(CPU_SYS, "present")))
+
+    @staticmethod
+    def online():
+        return parse_cpus(read(os.path.join(CPU_SYS, "online")))
+
+    @classmethod
+    def allowed(cls, off, present=None):
+        """The part of `off` that may be turned off."""
+        present = cls.present() if present is None else present
+        want = sorted({c for c in off if isinstance(c, int) and not isinstance(c, bool) and c in present})
+        return want if len(present) - len(want) >= cls.MIN_ON else [c for c in want if c][:max(0, len(present) - cls.MIN_ON)]
+
+    def apply(self, off):
+        """Exactly the cores in `off` are off, of those this plugin controls. True when something changed."""
+        want = set(self.allowed(off))
+        if want and not self.noted:
+            self.snapshot()
+        before = (self.ban, bool(self.off))
+        self.ban = want if 0 in want else set()
+        want = want - {0}
+        if (before[0] and not self.ban) or (before[1] and not want):
+            self.unpin = True
+        changed = self.switch(want)
+        self.settle()
+        return changed
+
+    def switch(self, want):
+        now = time.monotonic()
+        online = set(self.online())
+        down = [c for c in sorted(want & online, reverse=True) if now - self.failed.get(c, -1e9) > 60]
+        up = sorted((self.off - want) - online)
+        if not down and not up:
+            if self.off != want & self.off | (want - online):
+                self.off = want - online
+                self.mark()
+            return False
+        self.off |= set(down)
+        self.mark()
+        for c in up:
+            write(os.path.join(CPU_SYS, f"cpu{c}", "online"), 1)
+        for c in down:
+            if not write(os.path.join(CPU_SYS, f"cpu{c}", "online"), 0):
+                self.failed[c] = now
+        online = set(self.online())
+        self.off = {c for c in self.off if c not in online}
+        self.mark()
+        CPU_CHANGED[0] = time.monotonic()
+        return True
+
+    def snapshot(self):
+        """The cores each thread of the game may use, noted before the first one goes off: with a core off the kernel
+        leaves it out of the answer, and a thread tied to it (Far Cry 3 ties one to each) loses that tie."""
+        present = set(self.present())
+        for tid in [t for pid in self.procs() for t in task_ids(pid)]:
+            try:
+                have = os.sched_getaffinity(tid)
+                if have != present:
+                    self.had[tid] = (thread_start(tid), have)
+            except OSError:
+                pass
+        self.noted = True
+
+    def settle(self):
+        """Keeps the game's threads out of the banned cores; once every core is back each gets its own set again."""
+        if not self.noted or not (self.ban or self.unpin):
+            return
+        present = set(self.present())
+        for tid in [t for pid in self.procs() for t in task_ids(pid)]:
+            start, base = self.had.get(tid) or (None, present)
+            if start is not None and thread_start(tid) != start:
+                base = present
+            want = (base - self.ban or present - self.ban) if self.ban else base
+            try:
+                if self.unpin or os.sched_getaffinity(tid) & self.ban:
+                    os.sched_setaffinity(tid, want)
+            except OSError:
+                try:
+                    os.sched_setaffinity(tid, present - self.ban)  # none of its own cores is on
+                except OSError:
+                    pass  # it ended
+        self.unpin = False
+        if not self.off and not self.ban:
+            self.had, self.noted = {}, False
+
+    def mark(self):
+        try:
+            if self.off:
+                os.makedirs(os.path.dirname(self.MARK), exist_ok=True)
+                with open(self.MARK, "w", encoding="utf-8") as f:
+                    f.write(" ".join(str(c) for c in sorted(self.off)))
+            elif os.path.exists(self.MARK):
+                os.unlink(self.MARK)
+        except OSError as exc:
+            decky.logger.warning(f"cores mark: {exc}")
+
+
+def task_ids(pid):
+    try:
+        return [int(t) for t in os.listdir(f"/proc/{pid}/task")]
+    except OSError:
+        return []
+
+
+def thread_start(tid):
+    """Start time of a thread: the same number later may be another one."""
+    return read(f"/proc/{tid}/stat").rpartition(")")[2].split()[19:20]
+
+
+def parse_cpus(text):
+    out = []
+    for part in text.replace(",", " ").split():
+        low, _, high = part.partition("-")
+        if low.isdigit() and (high or low).isdigit():
+            out.extend(range(int(low), int(high or low) + 1))
+    return out
+
+
+def power_w():
+    """Whole-device power in W (from the charger minus what goes into the battery), None without a sensor."""
+    try:
+        names = os.listdir(POWER)
+    except OSError:
+        return None
+    total, seen = 0.0, False
+    for name in names:
+        base = os.path.join(POWER, name)
+        i, v = read(os.path.join(base, "current_now")), read(os.path.join(base, "voltage_now"))
+        if not i.lstrip("-").isdigit() or not v.isdigit():
+            continue
+        kind = read(os.path.join(base, "type"))
+        if kind == "Battery":
+            total -= int(i) * int(v) / 1e12  # current into the battery is positive
+        elif read(os.path.join(base, "online"), "1") != "0":
+            total += int(i) * int(v) / 1e12
+        seen = True
+    return total if seen else None
+
+
+class CpuMeter:
+    """What the CPU really does, which nothing here measured before 0.3.0 (the CPU was only judged by lost frames).
+
+    Per core: busy share (/proc/stat). Per frequency policy: how long it ran at each clock (time_in_state), so a cap
+    the governor never reaches is seen at once. For the game: cores' worth of work, and `crit`, the busy share of its
+    heaviest thread counting the time it waited for a core (schedstat: run + run queue wait), which says whether a
+    thread is what holds the frame. Threads that did nothing are only looked at every IDLE_S."""
+    MIN_S = 0.9
+    KEEP_S = 12.0
+    IDLE_S = 8.0
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        self.t = 0.0
+        self.stat = {}
+        self.busy = {}
+        self.tis = {}
+        self.res = collections.deque()  # (time, {policy: {khz: share}})
+        self.threads = {}  # (pid, tid) -> (run ns, wait ns, time read, idle)
+        self.game = collections.deque()  # (time, cores used, crit, wait share)
+
+    @staticmethod
+    def read_stat():
+        out = {}
+        for line in read("/proc/stat").splitlines():
+            if line.startswith("cpu") and line[3:4].isdigit():
+                f = line.split()
+                v = [int(x) for x in f[1:9]]
+                out[int(f[0][3:])] = (sum(v), v[3] + v[4])
+        return out
+
+    def update(self, pids=()):
+        with self.lock:
+            now = time.monotonic()
+            dt = now - self.t
+            if dt < self.MIN_S:
+                return
+            stale = dt > 10
+            self.t = now
+            stat = self.read_stat()
+            self.busy = {c: 1 - (idle - self.stat[c][1]) / (total - self.stat[c][0])
+                         for c, (total, idle) in stat.items() if c in self.stat and total > self.stat[c][0]}
+            self.stat = stat
+            self.residency(now, stale)
+            self.scan(now, dt, stale, pids)
+
+    def residency(self, now, stale):
+        shares = {}
+        try:
+            names = [n for n in os.listdir(CPUFREQ) if _RX_POLICY.match(n)]
+        except OSError:
+            names = []
+        for name in names:
+            cur = {}
+            for line in read(os.path.join(CPUFREQ, name, "stats", "time_in_state")).splitlines():
+                f = line.split()
+                if len(f) == 2:
+                    cur[int(f[0])] = int(f[1])
+            old = self.tis.get(name)
+            self.tis[name] = cur
+            if not old or stale:
+                continue
+            d = {k: v - old.get(k, 0) for k, v in cur.items() if v > old.get(k, 0)}
+            if d:
+                shares[int(name[6:])] = d
+        self.res.append((now, shares))
+        while now - self.res[0][0] > self.KEEP_S:
+            self.res.popleft()
+
+    def scan(self, now, dt, stale, pids):
+        run_all = wait_all = 0
+        crit = 0.0
+        threads = {}
+        for pid in pids:
+            try:
+                tids = os.listdir(f"/proc/{pid}/task")
+            except OSError:
+                continue
+            for tid in tids:
+                key = (pid, tid)
+                old = self.threads.get(key)
+                if old and old[3] >= 2 and now - old[2] < self.IDLE_S:
+                    threads[key] = old
+                    continue
+                try:
+                    with open(f"/proc/{pid}/task/{tid}/schedstat", "rb") as f:
+                        run, wait = (int(x) for x in f.read().split()[:2])
+                except (OSError, ValueError):
+                    continue
+                if old and not stale:
+                    span = (now - old[2]) * 1e9
+                    d_run, d_wait = run - old[0], wait - old[1]
+                    run_all += d_run / span
+                    wait_all += d_wait / span
+                    crit = max(crit, min((d_run + d_wait) / span, 1.0))
+                    threads[key] = (run, wait, now, old[3] + 1 if d_run < span * 0.002 else 0)
+                else:
+                    threads[key] = (run, wait, now, 0)
+        known = bool(self.threads) and not stale
+        self.threads = threads
+        if known and threads:
+            self.game.append((now, run_all, crit, wait_all / run_all if run_all else 0.0))
+        while self.game and now - self.game[0][0] > self.KEEP_S:
+            self.game.popleft()
+
+    def _mean(self, i, seconds):
+        now = time.monotonic()
+        with self.lock:
+            v = [g[i] for g in self.game if now - g[0] <= seconds]
+        return sum(v) / len(v) if v else None
+
+    def used(self, seconds=5.0):
+        """How many cores' worth of CPU time the game takes, None before it is known."""
+        return self._mean(1, seconds)
+
+    def crit(self, seconds=5.0):
+        return self._mean(2, seconds)
+
+    def level(self, policy, q=0.9, seconds=8.0):
+        """The clock (kHz) this policy stayed at or under for share `q` of the time, None before it is known."""
+        now = time.monotonic()
+        total = collections.Counter()
+        with self.lock:
+            for t, shares in self.res:
+                if now - t <= seconds:
+                    total.update(shares.get(policy, {}))
+        n, acc = sum(total.values()), 0
+        for khz in sorted(total):
+            acc += total[khz]
+            if acc >= n * q:
+                return khz
+        return None
+
+    def at_cap(self, policy, cap, seconds=4.0):
+        """Share of the time this policy ran at its cap (it wanted more, or just enough)."""
+        now = time.monotonic()
+        hit = n = 0
+        with self.lock:
+            for t, shares in self.res:
+                if now - t <= seconds:
+                    for khz, v in shares.get(policy, {}).items():
+                        n += v
+                        hit += v if khz >= cap else 0
+        return hit / n if n else None
+
+
 def gpu_device():
     try:
         names = sorted(os.listdir(DEVFREQ))
@@ -129,7 +451,7 @@ def gpu_device():
     return None
 
 
-CPU_CHANGED = [0.0]  # monotonic time FpsAuto last wrote a CPU cap
+CPU_CHANGED = [0.0]  # monotonic time CpuAuto last wrote a CPU cap
 
 
 def game_mode(cfg):
@@ -148,6 +470,12 @@ def game_mode(cfg):
 def fps_target(cfg):
     value = cfg.get("fps_target") if isinstance(cfg, dict) else None
     return value if isinstance(value, int) and value > 0 else None
+
+
+def manual_off(cfg):
+    """The cores the player turned off for this game."""
+    off = cfg.get("cores_off") if isinstance(cfg, dict) else None
+    return Cores.allowed(off) if isinstance(off, list) else []
 
 
 class ProcScan:
@@ -186,6 +514,18 @@ class ProcScan:
         return out
 
 
+def narrowed(reapers):
+    """The cores the game was limited to at launch, [] when it has them all. All its processes count: a game may tie
+    its own threads to single cores, but not Wine's."""
+    present, union = set(Cores.present()), set()
+    for child in {c for pid in reapers for c in descendants(pid)}:
+        try:
+            union |= os.sched_getaffinity(child) & present
+        except OSError:
+            pass
+    return sorted(union) if union and len(union) <= len(present) // 2 else []
+
+
 def descendants(pid):
     seen, stack = [], [pid]
     while stack:
@@ -209,24 +549,34 @@ def descendants(pid):
 
 def drm_fds(pid):
     """[fd] of one process that are GPU clients (DRM fdinfo, readable for our own uid)."""
-    out = []
+    out, clients = [], set()
     try:
         fds = os.listdir(f"/proc/{pid}/fdinfo")
     except OSError:
         return out
     for fd in fds:
         try:
+            # a game holds hundreds of files and reading them all took 166 ms (Far Cry 3): the link's name is enough
+            if not os.readlink(f"/proc/{pid}/fd/{fd}").startswith("/dev/dri/"):
+                continue
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass  # not allowed to look: read it
+        try:
             with open(f"/proc/{pid}/fdinfo/{fd}", encoding="utf-8") as f:
                 text = f.read()
         except OSError:
             continue
-        if _RX_ENGINE.search(text) and _RX_CLIENT.search(text):
+        client = _RX_CLIENT.search(text)
+        if client and _RX_ENGINE.search(text) and client.group(1) not in clients:
+            clients.add(client.group(1))  # several files can be the same client
             out.append(fd)
     return out
 
 
 def gpu_clients(pid, fds):
-    """{drm client id: busy ns} read from only the given fds."""
+    """{drm client id: (busy ns, GPU cycles or None)} read from only the given fds."""
     out = {}
     for fd in fds:
         try:
@@ -237,7 +587,21 @@ def gpu_clients(pid, fds):
         m = _RX_ENGINE.search(text)
         c = _RX_CLIENT.search(text)
         if m and c:
-            out[c.group(1)] = int(m.group(1))
+            n = _RX_CYCLES.search(text)
+            out[c.group(1)] = (int(m.group(1)), int(n.group(1)) if n else None)
+    return out
+
+
+def compositor_pids():
+    """gamescope and its overlay: what they draw takes GPU time away from the game."""
+    out = []
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return out
+    for pid in pids:
+        if read(f"/proc/{pid}/comm") in ("gamescope", "gamescope-wl", "mangoapp"):
+            out.append(int(pid))
     return out
 
 
@@ -290,6 +654,13 @@ class FrameRef:
 
     def limit(self):
         return self.base * 1.10 + 1
+
+    def tighten(self, p97):
+        """Steady play shows a better 97th percentile than the one measured at the start: that one had a loading
+        screen in it (Tears of the Kingdom, 2026-12-20: 56 ms at 30 FPS) and let stutter pass."""
+        if self.base is not None and p97 < self.base * 0.9:
+            decky.logger.info(f"frame pacing reference {self.base:.1f} -> {p97:.1f} ms")
+            self.base = p97
 
     def enough(self, frames, seconds):
         return len(frames) >= self.goal() * seconds * 0.5
@@ -344,6 +715,7 @@ class GpuAuto:
     FLOOR_MAX_S = 1200.0
     HITCHES = 3  # slow frames at one clock before its rate is judged
     HITCH_FRAMES = 300  # and frames seen at it (10 s at 30 FPS): Yakuza 2026-11-18 got a floor on 3 slow of 182
+    CPU_STEP_S = 1.5  # no GPU step this soon after a CPU one: they take turns, so a lost frame has one cause
     CPU_QUIET_S = 6.0  # a CPU cap change this recent and the frames are not the GPU's to answer for
     JUMP_S = 0.5
     GUARD_WIN_S = 0.35
@@ -351,27 +723,36 @@ class GpuAuto:
     HITCH_X = 3.0
     PERIOD_S = 0.1
     RULE = os.environ.get("EPJ_GPU_RULE", "avg")  # "peak": 0.1.6's rule also with an FPS target (bench A/B)
+    LEAP = 3  # this many clocks above what the measured work needs: go down half the way at once
 
     def __init__(self, gpu_path, freqs, reapers, control=True):
         self.path = gpu_path
         self.freqs = freqs
+        self.shown = []  # the compositor's processes
         self.reapers = reapers
         self.control = control
         self.fds = {}
+        self.pids_all = []  # every process of the game, for CpuMeter
+        self.own = set()  # the pids in fds that are the compositor's, not the game's
         self.clients = {}
         self.last_t = None
+        self.blind_t = None  # since when no GPU work of the game is seen
+        # GPU work in MHz from the driver's cycle counter, None when it has none. Unlike busy % x cur_freq it does not
+        # depend on the clock being read at the right moment: 2026-12-21 the same scene read 109-116 MHz at every
+        # clock from 342 to 1100. `per_mhz` is how many counted cycles this GPU makes per nominal MHz (1.03-1.10).
+        self.cycles = None
+        self.per_mhz = None
+        self.demand = collections.deque()  # (time, nominal MHz of work)
+        self.single = 0.0  # until then only single steps (a leap lost frames)
         self.hist = []
         self.idx = None
         self.low_since = None
         self.written = None
         self.ext_floor = 0
-        self.fps_floor = 0  # raised by FpsAuto when the FPS needs a faster GPU than busy % asks for
+        self.fps_floor = 0  # raised by CpuAuto when the FPS needs a faster GPU than busy % asks for
         self.top = None
         self.busy = 0.0
         self.ref = None  # FrameRef: steps down are checked on the frames
-        # FpsAuto is searching the CPU: the GPU may not go below this index meanwhile (it may go up, and back down
-        # to it: in Sifu, 2026-11-18, a hitch sent it to 1050 MHz and a full freeze kept it there for the 2 min search)
-        self.freeze_idx = None
         self.ext_seen = None  # (min_freq value, since): a raised min_freq not written by us
         self.rates = {}  # GPU index -> [frames, slow frames] seen while it held that clock
         self.rate_idx = None
@@ -392,20 +773,31 @@ class GpuAuto:
 
     @property
     def pids(self):
-        return sorted(self.fds)
+        return sorted(set(self.fds) - self.own)
 
     def refresh_pids(self, force=True):
         # Game processes and their GPU fds rarely change after start: every tick early on, then every 10 s.
         now = time.monotonic()
-        if not force and now - self.refreshed < (2 if now - self.started < 30 else 10):
+        age = now - self.started
+        if not force and now - self.refreshed < (2 if age < 30 else 10 if age < 300 else 30):
             return
         self.refreshed = now
         fds = {}
-        for reaper in self.reapers:
-            for pid in descendants(reaper):
-                found = drm_fds(pid)
+        pids = {pid for reaper in self.reapers for pid in descendants(reaper)}  # one reaper can be under another
+        for pid in pids:
+            found = drm_fds(pid)
+            if found:
+                fds[pid] = found
+        self.pids_all = sorted(pids)
+        self.own = set()
+        if fds:
+            if not self.shown or any(not os.path.exists(f"/proc/{pid}") for pid in self.shown):
+                self.shown = compositor_pids()
+            for pid in self.shown:
+                found = drm_fds(pid) if pid not in fds else None
                 if found:
                     fds[pid] = found
+                    self.own.add(pid)
         self.fds = fds
 
     def sample(self):
@@ -414,11 +806,35 @@ class GpuAuto:
             clients.update(gpu_clients(pid, fds))
         now = time.monotonic()
         busy = None
+        self.cycles = None
         if self.last_t is not None and now > self.last_t:
-            spent = sum(ns - self.clients.get(cid, ns) for cid, ns in clients.items())
+            spent = cycles = 0
+            for cid, (ns, cyc) in clients.items():
+                old = self.clients.get(cid)
+                if old is None or ns < old[0]:
+                    continue
+                spent += ns - old[0]
+                if cyc is not None and old[1] is not None and cycles is not None:
+                    cycles += max(cyc - old[1], 0)
+                else:
+                    cycles = None
             busy = min(max(spent / ((now - self.last_t) * 1e9), 0.0), 1.0)
+            if cycles is not None:
+                self.cycles = cycles / (now - self.last_t) / 1e6
+                if spent > 0.05 * (now - self.last_t) * 1e9:
+                    self.calibrate(cycles * 1e3 / spent)
         self.clients, self.last_t = clients, now
         return busy, now
+
+    def calibrate(self, mhz):
+        """`mhz`: cycles per busy us of the last sample, against the clock we hold (only when nothing moved it)."""
+        if not self.written or self.stable_for() < 0.5:
+            return
+        if int(read(os.path.join(self.path, "cur_freq"), "0") or 0) != self.written:
+            return
+        ratio = mhz * 1e6 / self.written
+        if 0.8 < ratio < 1.3:
+            self.per_mhz = ratio if self.per_mhz is None else self.per_mhz * 0.95 + ratio * 0.05
 
     def work(self, seconds):
         """Average GPU work (busy x MHz) of the last `seconds`, None before there is any."""
@@ -455,7 +871,7 @@ class GpuAuto:
         if idx is None or not held or len(frames) < self.ref.goal() * 0.5:
             return -1
         if now - CPU_CHANGED[0] < self.CPU_QUIET_S:
-            return -1  # the CPU just moved (FpsAuto searching): its hitches are not this clock's
+            return -1  # the CPU just moved (CpuAuto searching): its hitches are not this clock's
         st = self.rates.setdefault(idx, [0, 0])
         st[0] += len(frames)
         st[1] += self.ref.slow(frames)
@@ -493,11 +909,25 @@ class GpuAuto:
         if busy is None:
             return
         self.busy = busy
+        if busy > 0.002:
+            self.blind_t = None
+        elif self.blind_t is None:
+            self.blind_t = now
+        elif now - self.blind_t > 2 and now - self.refreshed > 2:
+            self.refresh_pids()  # no work seen: the game may have made a new GPU device (Proton, emulators)
         cur = int(read(os.path.join(self.path, "cur_freq"), "0") or 0)
-        self.works.append((now, busy * (cur or 0) / 1e6))
+        work = busy * (cur or 0) / 1e6
+        if self.cycles is not None and self.per_mhz:
+            work = self.cycles / self.per_mhz
+            self.demand.append((now, work))
+        else:
+            self.demand.clear()
+        while self.demand and now - self.demand[0][0] > self.HOLD_S:
+            self.demand.popleft()
+        self.works.append((now, work))
         while self.works and now - self.works[0][0] > 120:
             self.works.popleft()
-        self.bucket.append(busy * (cur or 0) / 1e6)
+        self.bucket.append(work)
         if now - self.started >= 10 * (len(self.buckets) + 1):
             if self.bucket:
                 self.buckets.append(sum(self.bucket) / len(self.bucket))
@@ -531,17 +961,24 @@ class GpuAuto:
                 self.check, verdict = (now, before, was, True), False
             if verdict:
                 # the frames got worse after this step: undo it, and keep that clock as a floor for a while
-                self.guard_idx, self.guard_until = before, now + self.guard_s
-                self.guard_s = min(self.guard_s * 2, self.FLOOR_MAX_S)
+                leap = before - self.idx > 1
+                if leap:
+                    # the clocks in between were not tried: back up for a moment, then one at a time
+                    self.guard_idx, self.guard_until, self.single = before, now + self.CHECK_S, now + 120
+                else:
+                    self.guard_idx, self.guard_until = before, now + self.guard_s
+                    self.guard_s = min(self.guard_s * 2, self.FLOOR_MAX_S)
                 bottom = min(max(bottom, before), top)
                 decky.logger.info(f"gpu auto: {self.freqs[self.idx] // 1000000} MHz lost frames, back to "
-                                  f"{self.freqs[before] // 1000000} MHz for {self.guard_s / 2:.0f} s")
+                                  f"{self.freqs[before] // 1000000} MHz for {self.guard_until - now:.0f} s")
         if self.ref is not None and self.ref.base is not None and now - self.rate_t >= 1.0:
             bottom = min(max(bottom, self.hitch_floor(now)), top)
         # the clock we locked, not cur_freq: the msm driver boosts the GPU on a missed fence deadline (a hitch), and
         # cur_freq then reads up to 1100 MHz for a moment; need = 1100 x busy jumped the lock to the top (Sifu,
         # 2026-11-18: 342 -> 1100 MHz on each hitch, then 40 s to come back down)
         need = (self.written or cur or self.freqs[self.idx]) * peak / self.TARGET
+        if self.demand and self.ref is not None and self.RULE == "avg":
+            need = sum(w for _, w in self.demand) / len(self.demand) * 1e6 / self.TARGET
         want = next((i for i, f in enumerate(self.freqs) if f >= need), len(self.freqs) - 1)
         recent = [b for t, b in self.hist if now - t <= self.GUARD_WIN_S]
         if sum(recent) / len(recent) > self.GUARD and now - self.jump_t >= self.JUMP_S:
@@ -557,11 +994,13 @@ class GpuAuto:
         elif want < self.idx:
             if self.low_since is None:
                 self.low_since = now
-            blocked = (self.freeze_idx is not None and self.idx - 1 < self.freeze_idx) or self.check is not None or (self.ref is not None and self.ref.base is None)
+            blocked = now - CPU_CHANGED[0] < self.CPU_STEP_S or self.check is not None or (self.ref is not None and self.ref.base is None)
             if now - self.low_since < self.DOWN_S or blocked:
                 want = self.idx
             else:
-                want, self.low_since = self.idx - 1, now
+                far = self.idx - want
+                step = far // 2 if far >= self.LEAP and self.demand and self.ref is not None and now > self.single else 1
+                want, self.low_since = self.idx - max(step, 1), now
                 if self.ref is not None:
                     self.check = (now, self.idx, self.ref.stats(self.CHECK_S), False)
         else:
@@ -605,6 +1044,7 @@ class FrameProbe:
         self.stop = False
         self.fd = None
         self.mems = {}
+        self.last = None
         self.close_event()
         os.mkdir(self.INST)
         try:
@@ -662,22 +1102,24 @@ class FrameProbe:
                     continue
                 if 1000000 < ns < 1000000000:
                     with self.lock:
-                        self.frames.append((time.monotonic(), ns / 1e6))
+                        if ns != self.last:  # one message per refresh: the same frame comes more than once
+                            self.frames.append((time.monotonic(), ns / 1e6))
+                        self.last = ns
         for f in self.mems.values():
             f.close()
 
     def window(self, seconds):
         """Frame times (ms) of the last `seconds`, one per app frame."""
         now = time.monotonic()
-        out, last = [], None
+        out = []
         with self.lock:
             while self.frames and now - self.frames[0][0] > 30:
                 self.frames.popleft()
-            for t, ms in self.frames:
-                if now - t <= seconds and ms != last:
-                    out.append(ms)
-                last = ms
-        return out
+            for t, ms in reversed(self.frames):
+                if now - t > seconds:
+                    break
+                out.append(ms)
+        return out[::-1]
 
     def close(self):
         self.stop = True
@@ -690,291 +1132,600 @@ class FrameProbe:
         self.close_event()
 
 
-class FpsAuto:
-    """FPS target for the CPU. Lowers the small cores, then the big ones (the game's main thread runs there), one
-    step at a time while the FPS holds; a step that loses FPS while the GPU is not saturated is undone and becomes
-    that cluster's floor. The floors found are saved per game and the next session starts from them.
+class CpuAuto:
+    """CPU clocks for an FPS target: down slowly while the frames hold, up at once when they do not.
 
-    Order with GpuAuto: the GPU settles first (by busy %, each step checked on the frames), then the CPU search
-    runs with the GPU kept from going below where it settled (so a lost frame is blamed on the right one), then
-    both hold. A step judged bad only for one hitch (a slow frame, fps and p97 fine) is judged once more.
+    Replaces FpsAuto (0.1.6-0.2.8), which lowered the small cores first, then the big ones, and kept what it found.
+    Two things made that end at the ceilings in 33 of the 36 profiles learned by 2026-12-20: every passing slip raised
+    the saved floor, and one cluster alone saves next to nothing. Judgment, 2026-12-21, same street, 30.0 FPS each:
+    2227/2438 MHz 7.2 W, 2227/1017 7.3 W, 960/2438 7.0 W, 960/1017 5.7 W, 748/1017 5.4 W but 29.7 FPS. The scheduler
+    puts the main thread on whichever cluster is faster, so both have to come down together.
 
-    Holding, the FPS is checked every second on the last HOLD_WIN_S: a slip raises a CPU step at once (0.1.6 waited
-    for two failed 11 s windows, ~22 s of a slow game); a big drop (menu -> heavy scene) goes to the ceilings and,
-    after a few seconds, searches again from two steps above the old floors instead of from the ceilings.
-
-    Measured 2026-11-13, Yakuza Like a Dragon at 30 FPS, ceilings 2227/2246 MHz: found 960/1689 in ~2 min, last
-    60 s 29.9 FPS, p97 37 -> 40 ms, ~12.6 -> ~9.4 W, 76-80 -> 67-72 C.
-
-    Learned floors are only saved from a search run in a scene as heavy as the game usually is (GPU work at least
-    MIN_WORK of the session's typical one) and, when an earlier session learned floors, at most one step below
-    them per session: a retry in a pause menu (Lies of P, 2026-11-15) once saved 384/1017 MHz."""
-    SETTLE_S = 3.0
-    EVAL_S = 8.0
-    GPU_FULL = 0.92
-    GPU_WAIT_S = 8.0  # the GPU unchanged this long counts as settled
-    GPU_WAIT_MAX_S = 60.0
-    HOLD_WIN_S = 4.0
-    SLIP = 0.94
-    DROP = 0.85
-    RAISE_GAP_S = 4.0
-    RECOVER_S = 6.0
-    MIN_WORK = 0.7
-    RETRY_S = 300.0  # each retry costs a short dip when it finds nothing: rarely, and rarer each time
+    `ladder` is the list of (small, big, ...) clock pairs from the lowest to the ceilings; `pos` is where we are.
+    - up: frames are looked at every CHECK_S over the last FAST_S. Short of the goal: up by what is missing; far
+      short: the ceilings.
+    - back: a raise is first taken as a passing moment (a shader, a turn into a heavier street). After BACK_S of good
+      frames it goes half the way back to where it was, and so on, instead of 4 s per rung from the ceilings; slipping
+      again within TRIAL_S means it was not passing, and the way down is the slow one.
+    - stall: one frame of STALL_X goals among normal ones is a load from storage, not a clock: up for BACK_S, back to
+      the same rung, nothing remembered against it.
+    - down: one rung after STEP_S of good frames, two while far from any rung that ever failed.
+    - memory: a rung that failed is not tried again for `retry` seconds, which doubles each time it fails again
+      (RETRY_S to RETRY_MAX_S), and is forgotten when the scene gets clearly lighter.
+    - room: it never lives on the lowest rung that holds but ROOM rungs over the highest one that failed, and never
+      under rung ROOM. Without it (2026-12-21, Judgment turning the camera, 100 s): 5.63 W against 0.2.8's 6.65, but
+      2 frames over 50 ms (89 and 65 ms) against none. Smooth play comes first.
+    Busy percentages do not decide anything here: Judgment's main thread reads 85-94 % at any clock because it spins
+    while it waits for the next frame."""
+    CHECK_S = 0.25
+    FAST_S = 0.7
+    STEP_S = 4.0
+    SETTLE_S = 0.8  # frames from before a change do not count for it
+    COOL_S = 6.0    # after a raise, before going down again
+    RETRY_S = 180.0  # every new try risks a slow frame
     RETRY_MAX_S = 1800.0
-    RELAX_S = 90.0
-    RETRY_FAIL_S = 120.0
-    HITCH_WIN_S = 10.0
-    HITCHES = 3  # slow frames in HITCH_WIN_S that count as a slip even when the average FPS holds
+    ROOM = 2
+    UNEVEN = 1.35   # a frame this much over the goal's time, on the way down, is the first sign
+    FAR = 0.80      # and under which it goes to the ceilings
+    LIGHT = 0.75    # GPU work under this share of what it was at the failure: another scene, forget it
+    LEARN_S = 60.0
+    BACK_S = 2.0
+    TRIAL_S = 10.0
+    STALL_X = 3.5
 
-    def __init__(self, target, policies, ceilings, learned, on_learned, ref):
+    def __init__(self, target, policies, ceilings, learned, on_learned, ref, meter=None):
         self.target = target
         self.ref = ref
-        self.ok_since = None
-        self.retry_s = self.RETRY_S
-        self.retry_from = None
-        self.gpu_floor = 0
-        self.pols = {p["id"]: p for p in policies}
-        self.order = sorted(self.pols)  # small cores first, big ones last
-        self.ceil = {pid: at_most(self.pols[pid]["freqs"], ceilings.get(pid, self.pols[pid]["freqs"][-1]))
-                     for pid in self.pols}
+        self.meter = meter
         self.on_learned = on_learned
-        self.cur = 0
-        self.pending = None
+        self.pols = {p["id"]: p for p in policies}
+        self.order = sorted(self.pols)
         self.fps = 0.0
-        self.raise_at = 0.0
-        self.hold_t = time.monotonic()
-        self.from_retry = False
-        self.rejudged = False
-        self.min_work = None  # lowest work ratio seen while judging the steps of this search
-        self.t_state = time.monotonic()
+        self.state = "base"
+        self.idle_fault = False
+        self.busy_with_cores = False
+        self.gpu_floor = 0
+        self.failed = {}  # rung -> [monotonic time it may be tried again, wait, GPU work then]
+        self.spent = collections.Counter()  # rung -> seconds held with good frames, for what is learned
+        self.saved_pos = None
+        self.t = time.monotonic()
+        self.changed = self.raised = self.good_since = self.learn_t = self.t
+        self.ceil = {}
+        self.ladder = []
+        self.pos = 0
+        self.raises = 0
+        self.pace = collections.deque(maxlen=6)
+        self.pace_t = 0.0
+        self.back = None    # rung to return to once the frames are good again
+        self.trial = -1e9   # when it last returned
+        self.stall = False
+        self.settled = False  # `back` is known to hold: it was only a stall
+        self.set_ceilings(ceilings, write_now=False)
+        self.pos = len(self.ladder) - 1
         cpu = (learned or {}).get("cpu") or {}
-        self.learned_idx = None
-        if learned and learned.get("p97") and all(str(pid) in cpu for pid in self.pols):
-            self.learned_idx = {pid: self.pols[pid]["freqs"].index(at_most(self.pols[pid]["freqs"],
-                                                                            min(int(cpu[str(pid)]), self.ceil[pid])))
-                                for pid in self.pols}
-            self.idx = dict(self.learned_idx)
+        if (learned or {}).get("v") == 3 and all(str(pid) in cpu for pid in self.pols):
+            # one rung over what held most of the earlier sessions; from there it adapts in seconds
+            self.pos = min(self.rung_for({pid: int(cpu[str(pid)]) for pid in self.pols}) + 1, len(self.ladder) - 1)
             self.state = "hold"
-        else:
-            self.idx = {pid: self.pols[pid]["freqs"].index(self.ceil[pid]) for pid in self.pols}
-            self.state = "base"
-        self.last_floor = dict(self.idx)
         self.write_all()
 
+    # ---- the ladder
+    def set_ceilings(self, ceilings, write_now=True):
+        now = {pid: self.khz(pid) for pid in self.pols} if self.ladder else None
+        self.ceil = {pid: at_most(p["freqs"], ceilings.get(pid, p["freqs"][-1])) for pid, p in self.pols.items()}
+        self.ladder = self.build()
+        self.failed = {}
+        self.back = None
+        self.spent.clear()
+        if now is not None:
+            self.pos = len(self.ladder) - 1 if self.state == "base" else self.rung_for(now)
+        if write_now:
+            self.write_all()
+
+    def build(self):
+        """From the ceilings down: each rung lowers the cluster with the higher clock, so they come down together."""
+        freqs = {pid: [f for f in p["freqs"] if f <= self.ceil[pid]] for pid, p in self.pols.items()}
+        cur = {pid: len(freqs[pid]) - 1 for pid in self.pols}
+        out = [tuple(freqs[pid][cur[pid]] for pid in self.order)]
+        while True:
+            can = [pid for pid in self.order if cur[pid] > 0 and freqs[pid][cur[pid] - 1] >= self.lowest()]
+            if not can:
+                break
+            pid = max(can, key=lambda q: (freqs[q][cur[q]], q))
+            cur[pid] -= 1
+            out.append(tuple(freqs[q][cur[q]] for q in self.order))
+        return out[::-1]
+
+    def lowest(self):
+        return 700000  # under it a frame only takes longer to compute: 748/1017 MHz was already past Judgment's knee
+
+    def rung_for(self, khz):
+        best = 0
+        for i, rung in enumerate(self.ladder):
+            if all(f <= khz[pid] for f, pid in zip(rung, self.order)):
+                best = i
+        return best
+
     def khz(self, pid):
-        return self.pols[pid]["freqs"][self.idx[pid]]
+        return self.ladder[self.pos][self.order.index(pid)]
+
+    def caps(self):
+        return {str(pid): self.khz(pid) for pid in self.order}
 
     def write_all(self):
         CPU_CHANGED[0] = time.monotonic()
-        for pid in self.pols:
+        for pid in self.order:
             write(os.path.join(self.pols[pid]["path"], "scaling_max_freq"), self.khz(pid))
 
-    def set(self, pid, i):
-        CPU_CHANGED[0] = time.monotonic()
-        self.idx[pid] = i
-        write(os.path.join(self.pols[pid]["path"], "scaling_max_freq"), self.khz(pid))
+    def move(self, pos, now):
+        pos = min(max(pos, 0), len(self.ladder) - 1)
+        if pos != self.pos:
+            self.pos, self.changed = pos, now
+            self.write_all()
 
-    def caps(self):
-        return {str(pid): self.khz(pid) for pid in self.pols}
-
+    # ---- what is learned: where most of the good time was spent, never one bad moment
     def learned_entry(self, cpu):
-        entry = {"cpu": cpu, "p97": round(self.ref.base, 2)}
+        entry = {"cpu": cpu, "p97": round(self.ref.base, 2), "v": 3}
         if self.ref.base_fps:
             entry["fps"] = round(self.ref.base_fps, 1)
         return entry
 
-    def to_ceilings(self):
-        for pid in self.pols:
-            self.idx[pid] = self.pols[pid]["freqs"].index(self.ceil[pid])
-        self.write_all()
-
-    def work_ratio(self, gpu_auto, seconds):
-        if gpu_auto is None:
-            return None
-        typical, now = gpu_auto.typical_work(), gpu_auto.work(seconds)
-        if not typical or now is None:
-            return None
-        return now / typical
-
-    def learn(self, gpu_auto):
-        found = {pid: self.idx[pid] for pid in self.pols}
-        if self.min_work is not None and self.min_work < self.MIN_WORK:
-            decky.logger.info(f"fps auto: floors {self.caps()} found in a light scene (work {self.min_work:.2f}), "
-                              f"not saved")
+    def learn(self, now):
+        if now - self.learn_t < self.LEARN_S:
             return
-        if self.learned_idx is not None:
-            # one step a session at most below what earlier sessions learned
-            for pid in self.pols:
-                if found[pid] < self.learned_idx[pid] - 1:
-                    found[pid] = self.learned_idx[pid] - 1
-        self.learned_idx = found
-        out = {str(pid): self.pols[pid]["freqs"][found[pid]] for pid in self.pols}
-        decky.logger.info(f"fps auto: floors {self.caps()} at {self.target} FPS, saved {out}")
-        self.on_learned(self.learned_entry(out))
+        self.learn_t = now
+        total = sum(self.spent.values())
+        if total < self.LEARN_S:
+            return
+        acc = 0
+        for rung in sorted(self.spent):
+            acc += self.spent[rung]
+            if acc >= total * 0.7:
+                break
+        if rung != self.saved_pos:
+            self.saved_pos = rung
+            self.on_learned(self.learned_entry({str(pid): f for pid, f in zip(self.order, self.ladder[rung])}))
 
-    def start_search(self, gpu_auto, from_idx=None):
-        if from_idx is not None:
-            for pid in self.pols:
-                self.idx[pid] = from_idx[pid]
-            self.write_all()
-        self.state, self.cur, self.pending, self.min_work = "down", 0, None, None
-        self.t_state = time.monotonic()
-        if gpu_auto is not None:
-            gpu_auto.freeze_idx = gpu_auto.idx if gpu_auto.idx is not None else 0
+    # ---- deciding
+    def not_the_clocks(self, gpu_auto):
+        """The game's threads and the GPU both rest while the FPS is low: loading, a cutscene at its own rate."""
+        crit = self.meter.crit(3.0) if self.meter is not None else None
+        if crit is None or gpu_auto is None or not gpu_auto.hist:
+            return False
+        return crit + sum(b for _, b in gpu_auto.hist) / len(gpu_auto.hist) < 0.7
+
+    def lost(self):
+        """Share of the goal under which the last FAST_S is a slip: one frame and a half missing (0.93 at 30 FPS, 0.96
+        at 60, where 0.93 let two seconds at 56 FPS pass in Far Cry 3)."""
+        return 1 - 1.5 / (self.ref.goal() * self.FAST_S)
+
+    def bad(self, now):
+        """How many rungs up the last frames ask for (0: they are fine, None: nothing to judge)."""
+        span = min(self.FAST_S, now - self.changed - 0.2)
+        if span < 0.35:
+            return 0
+        frames = self.ref.probe.window(span)
+        goal = self.ref.goal()
+        if len(frames) < 3:
+            return None
+        fps, _ = frame_stats(frames)
+        self.fps = fps
+        self.stall = False
+        if fps < goal * self.lost():
+            longest = max(frames)
+            rest = sorted(frames)[:-1]
+            if longest * goal > self.STALL_X * 1000 and frame_stats(rest)[0] >= goal * self.lost():
+                self.stall = True
+                return len(self.ladder)
+        slow = self.ref.slow(frames)
+        last = frames[-3:]
+        if min(last) > 1250 / goal:  # three in a row: no need to wait for the average
+            return len(self.ladder) if sum(last) > 4500 / goal else 4
+        if fps < goal * self.FAR:
+            return len(self.ladder)
+        if fps < goal * self.lost():
+            return 2 + int((1 - fps / goal) * 20)
+        return 1 if slow >= 2 else 0
 
     def step(self, probe, gpu_auto):
         now = time.monotonic()
-        self.fps = frame_stats(probe.window(1.0))[0]
-        el = now - self.t_state
-        if gpu_auto is not None:
-            gpu_auto.fps_floor = self.gpu_floor
-        gpu_up = (gpu_auto is not None and gpu_auto.control and gpu_auto.idx is not None
-                  and gpu_auto.top is not None and gpu_auto.idx < gpu_auto.top)
-        # "the GPU is short" only counts while it can still go up: at its ceiling (TLOU's 607 MHz, 2026-11-13) the
-        # CPU is the only lever left, and waiting for the GPU left the game at 28.7-29 FPS
-        gpu_full = gpu_up and bool(gpu_auto.hist) and max(b for _, b in gpu_auto.hist) >= self.GPU_FULL
+        dt, self.t = now - self.t, now
         if self.state == "base":
             if self.ref.base is not None:
-                self.state, self.t_state = "gpu", now
+                self.state, self.changed, self.good_since = "down", now, now
+            self.fps = frame_stats(probe.window(1.0))[0]
             return
-        if self.state == "gpu":
-            # let the GPU find its clock first (it moves every few seconds; a CPU step judged meanwhile would be
-            # judged on a moving GPU)
-            controlling = gpu_auto is not None and gpu_auto.control
-            if not controlling or gpu_auto.stable_for() >= self.GPU_WAIT_S or el >= self.GPU_WAIT_MAX_S:
-                self.start_search(gpu_auto)
-            return
-        if self.state == "recover":
-            if el >= self.RECOVER_S:
-                start = {pid: min(self.pols[pid]["freqs"].index(self.ceil[pid]), self.last_floor[pid] + 2)
-                         for pid in self.pols}
-                self.start_search(gpu_auto, start)
-            return
-        if self.state == "down":
-            self.down(now, el, probe, gpu_auto, gpu_full)
-            return
-        self.hold(now, gpu_auto, gpu_up, gpu_full)
-
-    def down(self, now, el, probe, gpu_auto, gpu_full):
-        quick_fail = False
-        if self.pending is not None and self.SETTLE_S + 2 <= el < self.SETTLE_S + self.EVAL_S:
-            # a step that clearly fails is undone after 2 s, not after the full window: in TLOU (2026-11-13) a retry
-            # at 748 MHz dropped to 22 FPS for the whole 8 s, which the player sees
-            quick = probe.window(2.0)
-            if len(quick) >= self.target * 0.5 and frame_stats(quick)[0] < self.ref.goal() * 0.95:
-                quick_fail = True
-        if el < self.SETTLE_S + self.EVAL_S and not quick_fail and self.pending is not None:
-            return
-        if self.pending is None and el < 1.0:
-            return
-        frames = probe.window(2.0 if quick_fail else self.EVAL_S)
-        self.t_state = now
-        if self.pending is not None:
-            if not quick_fail and len(frames) < self.ref.goal() * self.EVAL_S * 0.5:
-                return  # no game frames (loading screen, Steam menu): decide nothing
-            fps, p97 = frame_stats(frames)
-            slow = self.ref.slow(frames)
-            # any hitch counts against the step: TLOU (2026-11-18) accepted big cores at 1017 MHz with "one per 8 s
-            # allowed" and then hitched 12 times a minute (78 ms). A streaming hitch at the wrong moment only leaves
-            # that cluster a step higher.
-            pacing = not quick_fail and fps >= self.ref.goal() * 0.99 and p97 <= self.ref.limit()
-            ok = pacing and slow == 0
-            ratio = self.work_ratio(gpu_auto, self.EVAL_S)
-            if ratio is not None:
-                self.min_work = ratio if self.min_work is None else min(self.min_work, ratio)
-            if not ok:
-                if gpu_full:
-                    return  # the GPU is short: GpuAuto raises it; judge this step again afterwards
-                if pacing and slow == 1 and not self.rejudged:
-                    # a lone hitch (TLOU streams while walking, ~1/min at full clocks; 2026-11-18 one right after
-                    # loading ended both searches at the ceilings): judge the same step once more
-                    self.rejudged = True
-                    return
-                self.rejudged = False
-                self.set(self.pending, self.idx[self.pending] + 1)
-                self.cur += 1
-            self.pending = None
-            self.rejudged = False
-        while self.cur < len(self.order) and self.idx[self.order[self.cur]] == 0:
-            self.cur += 1
-        if self.cur >= len(self.order):
-            self.state, self.hold_t = "hold", now
-            self.from_retry = self.retry_from is not None
-            if gpu_auto is not None:
-                gpu_auto.freeze_idx = None
-            self.last_floor = dict(self.idx)
-            found = self.caps()
-            if self.retry_from is not None:
-                gained = found != self.retry_from
-                self.retry_s = self.RETRY_S if gained else min(self.retry_s * 2, self.RETRY_MAX_S)
-                self.retry_from = None
-                if not gained:
-                    return
-            self.learn(gpu_auto)
-            return
-        pid = self.order[self.cur]
-        self.set(pid, self.idx[pid] - 1)
-        self.pending = pid
-
-    def hold(self, now, gpu_auto, gpu_up, gpu_full):
-        fps = self.ref.fps(self.HOLD_WIN_S)
-        if fps is None:
-            return  # loading, paused: nothing to judge
-        hitches = self.ref.stats(self.HITCH_WIN_S)
-        hitching = hitches is not None and hitches[2] >= self.HITCHES
-        if (fps >= self.ref.goal() * self.SLIP and not hitching) or gpu_full:
-            if fps >= self.ref.goal() * 0.99 and not gpu_full:
-                # a search can stop high when a heavy moment passes during it: after a while of steady FPS, try
-                # lower again from here (waiting longer each time that finds nothing). Only in a scene of normal
-                # weight: floors found in a light one (pause menu) do not hold when the game goes on.
-                ratio = self.work_ratio(gpu_auto, 30)
-                if ratio is not None and ratio < 0.8:
-                    self.ok_since = None  # light scene: the time to the retry counts from when the game is back
-                    return
-                self.ok_since = self.ok_since or now
-                if now - self.ok_since >= self.retry_s and self.ref.ok(self.EVAL_S):
-                    self.ok_since = None
-                    self.retry_from = self.caps()
-                    self.start_search(gpu_auto)
-            return
-        self.ok_since = None
-        if now < self.raise_at:
-            return
-        # after a raise for hitches, wait until the hitches that caused it are out of the window
-        self.raise_at = now + (self.HITCH_WIN_S if hitching and fps >= self.ref.goal() * self.SLIP else self.RAISE_GAP_S)
-        if fps < self.ref.goal() * self.DROP:
-            at_ceil = all(self.khz(pid) >= self.ceil[pid] for pid in self.pols)
-            if not at_ceil:
-                self.last_floor = dict(self.idx)
-                self.to_ceilings()
-                self.state, self.t_state, self.retry_from = "recover", now, None
-                decky.logger.info(f"fps auto: {fps:.1f} FPS, ceilings for {self.RECOVER_S:.0f} s, then searching "
-                                  f"again from {self.caps()}")
-                return
-        big, small = self.order[-1], self.order[0]
-        for pid in (big, small) if self.idx[big] <= self.idx[small] + 2 else (small, big):
-            if self.khz(pid) < self.ceil[pid]:
-                self.set(pid, self.idx[pid] + 1)
-                self.last_floor = dict(self.idx)
-                self.learned_idx = dict(self.idx)
-                if self.from_retry and now - self.hold_t < self.RETRY_FAIL_S:
-                    # what the retry found does not hold: it gained nothing, wait longer for the next one
-                    self.retry_s = min(max(self.retry_s, self.RETRY_S) * 2, self.RETRY_MAX_S)
-                else:
-                    # a raise is often for a heavy moment: look for the lower floors again sooner than a retry
-                    self.retry_s = min(self.retry_s, self.RELAX_S)
-                self.from_retry = False
-                self.on_learned(self.learned_entry(self.caps()))
-                return
-        # CPU at its ceilings and still short with the GPU not "busy": games that run CPU then GPU in series (TLOU,
-        # Vela's GPU -> NPU chain) lose frames at a lower GPU clock even at 55-70 % busy. Raise the GPU's floor.
-        # Not for hitches alone: those happen at full clocks too, and each step down of the GPU is already checked
-        # for them (TLOU 2026-11-18: streaming hitches at the CPU ceilings pinned the GPU at 967 MHz).
-        if gpu_up and fps < self.ref.goal() * self.SLIP:
-            self.gpu_floor = gpu_auto.freqs[gpu_auto.idx + 1]
+        if gpu_auto is not None:
             gpu_auto.fps_floor = self.gpu_floor
-            decky.logger.info(f"fps auto: CPU at its ceilings, GPU floor -> {self.gpu_floor // 1000000} MHz")
+        up = self.bad(now)
+        if up is None:
+            self.good_since = now
+            return
+        gpu_can = (gpu_auto is not None and gpu_auto.control and gpu_auto.idx is not None and gpu_auto.top is not None
+                   and gpu_auto.idx < gpu_auto.top)
+        gpu_busy = sum(b for _, b in gpu_auto.hist) / len(gpu_auto.hist) if gpu_auto is not None and gpu_auto.hist else 0
+        if up:
+            self.good_since = now
+            self.idle_fault = self.not_the_clocks(gpu_auto)
+            if self.idle_fault or self.busy_with_cores:
+                return
+            if gpu_busy >= 0.93 and (gpu_can or self.at_top()):
+                return  # the GPU is what is short: GpuAuto raises it
+            if self.at_top():
+                if not self.stall and now - self.raised > 3:
+                    self.back = None
+                if gpu_can and up > 1 and now - self.changed > 3:
+                    floor, self.gpu_floor = self.gpu_floor, gpu_auto.freqs[gpu_auto.idx + 1]
+                    self.changed = now
+                    if floor == self.gpu_floor:
+                        return
+                    decky.logger.info(f"cpu auto: at the ceilings, GPU floor -> {self.gpu_floor // 1000000} MHz")
+                return
+            self.raises += 1
+            rising = self.back is not None and now - self.raised < 3  # one slip that needed more than one raise
+            self.raised = now
+            if rising:
+                pass
+            elif self.stall:
+                self.back = self.pos if self.back is None else self.back
+                self.settled = True
+            else:
+                self.fail(now, gpu_auto)
+                again = now - self.trial < self.TRIAL_S
+                self.back = None if again else self.pos + 1 + self.ROOM
+                self.settled = False
+            self.move(self.pos + up, now)
+            self.state = "recover"
+            return
+        self.idle_fault = False
+        self.spent[self.pos] += dt
+        self.learn(now)
+        if self.back is not None and not self.busy_with_cores:
+            if self.back >= self.pos:
+                self.back = None
+            elif now - max(self.good_since, self.changed + 0.4) >= self.BACK_S:
+                self.move(self.back if self.settled else (self.pos + self.back) // 2, now)
+                self.trial = self.good_since = now
+                if self.pos <= self.back:
+                    self.back = None
+                self.state = "down"
+            return
+        if self.busy_with_cores or now - self.raised < self.COOL_S:
+            return
+        if now - max(self.good_since, self.changed + self.SETTLE_S) < self.STEP_S:
+            return
+        stats = self.ref.stats(self.STEP_S)
+        if stats is None:
+            return
+        if self.ref.base_fps and stats[0] > self.ref.base_fps * 1.03:
+            self.ref.base_fps = min(stats[0], float(self.target))  # it does better than at the start (loading, a menu)
+        if self.at_top() and stats[0] >= self.ref.goal() * 0.985 and stats[1] > self.ref.limit():
+            # at the ceilings the pacing is what the game does here: the reference came from a lighter scene
+            decky.logger.info(f"frame pacing reference {self.ref.base:.1f} -> {stats[1]:.1f} ms")
+            self.ref.base = stats[1]
+        if stats[0] < self.ref.goal() * 0.985 or stats[1] > self.ref.limit():
+            # not a slip, but this rung does not really hold: one up, and remember it
+            if not self.at_top() and gpu_busy < 0.93 and not self.not_the_clocks(gpu_auto):
+                self.fail(now, gpu_auto)
+                self.raised = now
+                self.move(self.pos + 1, now)
+            self.good_since = now
+            return
+        uneven = [f for f in self.ref.probe.window(self.STEP_S) if f > self.UNEVEN * 1000 / self.ref.goal()]
+        if uneven and self.ref.hitches:
+            self.good_since = now
+            if len(uneven) > 1 and not self.at_top() and self.pos < self.tried_from(now) + self.ROOM:
+                self.fail(now, gpu_auto)  # near the lowest that held: it starts here
+                self.raised = now
+                self.move(self.pos + self.ROOM, now)
+            return
+        if gpu_auto is not None and gpu_auto.control and gpu_auto.check is not None:
+            return  # the GPU is being judged on the same frames
+        if now - self.pace_t >= 10:
+            self.pace_t = now
+            self.pace.append(stats[1])
+            if len(self.pace) == self.pace.maxlen:
+                self.ref.tighten(statistics.median(self.pace))
+        below = self.next_down(now, gpu_auto)
+        if below is None:
+            self.state = "hold"
+            return
+        self.state = "down"
+        self.move(below, now)
+
+    def at_top(self):
+        return self.pos >= len(self.ladder) - 1
+
+    def fail(self, now, gpu_auto):
+        wait = min(self.failed[self.pos][1] * 2, self.RETRY_MAX_S) if self.pos in self.failed else self.RETRY_S
+        work = gpu_auto.work(3.0) if gpu_auto is not None else None
+        self.failed[self.pos] = [now + wait, wait, work]
+
+    def tried_from(self, now):
+        """The lowest rung not known to fail."""
+        blocked = [r for r, f in self.failed.items() if now < f[0]]
+        return max(blocked) + 1 if blocked else self.ROOM
+
+    def next_down(self, now, gpu_auto):
+        """The rung to try next, None to stay."""
+        if self.pos == 0:
+            return None
+        work = gpu_auto.work(4.0) if gpu_auto is not None else None
+        for rung, (until, wait, then) in list(self.failed.items()):
+            if rung < self.pos and then and work is not None and work < then * self.LIGHT:
+                del self.failed[rung]  # a much lighter scene
+        # a rung that failed also rules out everything under it
+        blocked = [r for r, f in self.failed.items() if r < self.pos and now < f[0]]
+        floor = min(max(blocked) + 1 + self.ROOM if blocked else self.ROOM, len(self.ladder) - 1)
+        if floor >= self.pos:
+            return None
+        far = not self.failed and self.pos - floor >= 5
+        return max(self.pos - (2 if far else 1), floor)
+
+
+class CoreAuto:
+    """Turns off cores the game does not use well, only when that is measured to help.
+
+    Speed first: some games run worse the more cores they are given (Dead Space 2). When the game stays under the
+    target with the CPU at its ceilings and a GPU that is not busy, it is tried on the big cores alone and on the big
+    ones plus two small ones, each between two measures with every core. The best is kept if it gives SPEED_MIN more
+    FPS, and again when repeated.
+
+    Then power, for the games that do hold their target.
+
+    Fewer cores is not less power by itself: the work left runs on fewer cores at higher clocks (2026-12-21,
+    synthetic 30 FPS game: 8 -> 4 cores +0.2 W at a medium and at a heavy load, nothing gained at a light one). It pays
+    for games whose spare threads spin while they wait. So once the clocks are settled, PAIRS times: cores on for
+    SETTLE_S + MEASURE_S, off for as long, comparing the whole device's power. They stay off only if every condition
+    holds: less power by MIN_SAVE and by twice the noise, the same FPS and pacing, the same GPU work. The verdict is
+    saved with the learned clocks, so a game is measured once; a later slip turns the cores on again for good."""
+    FIRST_S = 300.0      # no power test before: it judged Judgment's title menu (2026-12-21)
+    WAIT_S = 20.0
+    SETTLE_S = 3.0
+    MEASURE_S = 9.0
+    PAIRS = 4
+    MIN_SAVE = 0.015
+    MIN_KEEP = 4
+    RETRY_S = 180.0
+    TRIES = 5
+    SLOW_S = 10.0        # under the target for this long before the speed test
+    SPEED_SETTLE_S = 2.0
+    SPEED_S = 5.0
+    SPEED_MIN = 1.06
+    SPEED_AGAIN_S = 240.0
+
+    def __init__(self, cores, meter, fps_auto, base_off, policies, learned, on_result):
+        self.cores = cores
+        self.meter = meter
+        self.fps = fps_auto
+        self.base = set(base_off)  # turned off by hand: stay off, not part of the test
+        self.policies = policies
+        self.on_result = on_result
+        self.off = set()
+        self.state = "wait"  # wait, test, on (cores off), no (all on)
+        self.saved = None
+        self.born = self.t0 = time.monotonic()
+        self.rechecked = False
+        self.phase = 0
+        self.samples = []
+        self.rounds = []
+        self.tries = 0
+        self.cand = []
+        self.speed = None      # [FPS before, FPS after] when the cores are off for speed, False: tried, no gain
+        self.slow_since = None
+        self.speed_at = 0.0    # not before this time
+        self.speed_tries = 0
+        self.sets = []
+        self.results = []      # speed test: [cores off, fps, p97]
+        if isinstance(learned, dict):
+            self.speed = learned.get("speed")
+            off = [c for c in learned.get("off") or [] if isinstance(c, int)]
+            self.state = "on" if off else ("wait" if learned.get("power") is False else "no")
+            self.off = set(off)
+            self.saved = learned.get("saves")
+
+    def candidates(self):
+        """The smallest cores above what the game's work needs, two at least."""
+        used = self.meter.used(8.0)
+        if used is None:
+            return None
+        order = sorted(self.policies, key=lambda p: p["freqs"][-1])
+        on = [c for c in Cores.present() if c not in self.base]
+        small = [c for c in parse_cpus(order[0]["cpus"]) if c in on and c != 0]
+        keep = max(self.MIN_KEEP, int(used / 0.6) + 2)
+        n = min(len(on) - keep, len(small) - 1)
+        return sorted(small)[-n:] if n >= 2 else []
+
+    def finish(self, off, why, saved=None, keep=True):
+        self.off = set(off)
+        self.saved = saved
+        self.state = "on" if off else ("no" if keep else "wait")
+        self.t0 = time.monotonic() + (0 if keep else self.RETRY_S)
+        self.fps.busy_with_cores = False
+        decky.logger.info(f"core auto: {why}")
+        if keep:
+            self.on_result({"off": sorted(off), "saves": saved, "speed": self.speed})
+
+    def abort(self, why):
+        self.tries += 1
+        self.finish((), why + (", giving up" if self.tries >= self.TRIES else ", again later"),
+                    keep=self.tries >= self.TRIES)
+
+    def step(self, gpu_auto):
+        """Once a second. Returns the cores that should be off now besides the ones turned off by hand."""
+        now = time.monotonic()
+        steady = self.fps.state == "hold" and not self.fps.idle_fault
+        if self.state == "speed":
+            return self.speed_test(now)
+        if self.state == "on" and self.speed:
+            # every core on is what made it slow. Slow again: the verdict may be a menu's, measure it here once
+            if not self.rechecked and now - self.born >= self.FIRST_S and self.is_slow(now, gpu_auto):
+                self.rechecked = True
+                self.start_speed(now)
+                return set()
+            return self.off
+        if self.speed is None and self.state != "test" and self.is_slow(now, gpu_auto):
+            self.start_speed(now)
+            return set()
+        if self.state == "on":
+            fps = self.fps.ref.fps(4.0)
+            if fps is not None and not self.fps.idle_fault and fps < self.fps.ref.goal() * self.fps.lost():
+                self.finish((), f"{fps:.1f} FPS with cores {sorted(self.off)} off: turned on again")
+            return self.off
+        if self.state == "no":
+            return set()
+        if self.state == "wait":
+            if not steady or (gpu_auto is not None and gpu_auto.control and gpu_auto.stable_for() < 5):
+                self.t0 = max(self.t0, now)
+            elif now - self.t0 >= self.WAIT_S and now - self.born >= self.FIRST_S:
+                cand = self.candidates()
+                if cand is None or power_w() is None:
+                    self.t0 = now
+                elif not cand:
+                    self.finish((), f"the game uses {self.meter.used(8.0):.1f} cores, all are needed")
+                else:
+                    decky.logger.info(f"core auto: testing without cores {cand} ({self.meter.used(8.0):.1f} in use)")
+                    self.cand, self.state, self.phase = cand, "test", 0
+                    self.rounds, self.samples, self.t0 = [], [], now
+                    self.fps.busy_with_cores = True
+            return set()
+        return self.test(now, steady, gpu_auto)
+
+    # ---- speed
+    def is_slow(self, now, gpu_auto):
+        """Under the target although every core had its full clocks (then the goal is what the game does, lower than the
+        target), with a GPU that waits for the CPU."""
+        fps = self.fps.ref.fps(4.0)
+        busy = sum(b for _, b in gpu_auto.hist) / len(gpu_auto.hist) if gpu_auto is not None and gpu_auto.hist else 1.0
+        slow = (fps is not None and fps < self.fps.target * 0.93 and now >= self.speed_at
+                and (self.fps.at_top() or self.fps.ref.goal() < self.fps.target * 0.95) and not self.fps.idle_fault
+                and busy < 0.88)
+        if not slow:
+            self.slow_since = None
+            return False
+        self.slow_since = self.slow_since or now
+        return now - self.slow_since >= self.SLOW_S
+
+    def speed_sets(self):
+        """Cores to try without: all but the big ones, then all but those and two small ones."""
+        order = sorted(self.policies, key=lambda p: p["freqs"][-1])
+        big = [c for c in parse_cpus(order[-1]["cpus"]) if c not in self.base]
+        rest = [c for c in Cores.present() if c not in big and c not in self.base]
+        if len(order) < 2 or len(big) < 2 or len(rest) < 2:
+            return []
+        return [set(rest)] + ([set(rest[2:])] if len(rest) > 2 else [])
+
+    def start_speed(self, now):
+        sets = self.speed_sets()
+        if not sets:
+            self.speed = False
+            return
+        self.sets = [set()] + [x for c in sets for x in (c, set())]
+        self.results = []
+        self.state, self.phase, self.t0 = "speed", 0, now
+        self.cand = sorted(sets[0])
+        self.fps.busy_with_cores = True
+        self.fps.back = None
+        self.fps.move(len(self.fps.ladder) - 1, now)
+        decky.logger.info(f"core auto: {self.fps.fps:.1f} FPS of {self.fps.target} with all cores at full clocks: "
+                          f"trying without {[sorted(c) for c in sets]}")
+
+    def speed_test(self, now):
+        if now - self.t0 >= self.SPEED_SETTLE_S + self.SPEED_S:
+            frames = self.fps.ref.probe.window(self.SPEED_S)
+            if len(frames) < 10:
+                self.state = "wait"
+                self.abort("no frames during the speed test")
+                return set()
+            self.results.append((self.sets[self.phase],) + frame_stats(frames))
+            self.phase, self.t0 = self.phase + 1, now
+            if self.phase == len(self.sets):
+                best, _ = self.best()
+                if best and len(self.sets) < 7:
+                    self.sets += [best, set()]  # once more, to be sure
+                else:
+                    return self.speed_verdict()
+            self.cand = sorted(self.sets[self.phase])
+        return set(self.sets[self.phase])
+
+    def best(self):
+        """(cores off, gain) of the set that won every time it was tried, against the measures around it."""
+        gains = {}
+        for i in range(1, len(self.results) - 1, 2):
+            off, fps, p97 = self.results[i]
+            around = (self.results[i - 1][1] + self.results[i + 1][1]) / 2
+            pace = max(self.results[i - 1][2], self.results[i + 1][2])
+            key = tuple(sorted(off))
+            gain = fps / around if p97 <= pace * 1.05 + 1 else 0.0
+            gains[key] = min(gains.get(key, 99.0), gain)
+        key = max(gains, key=gains.get)
+        return (set(key), gains[key]) if gains[key] >= self.SPEED_MIN else (set(), gains[key])
+
+    def speed_verdict(self):
+        best, gain = self.best()
+        text = ", ".join(f"{sorted(o) or 'all on'}: {f:.1f}" for o, f, _ in self.results)
+        if best:
+            before = statistics.fmean(r[1] for r in self.results if not r[0])
+            after = statistics.fmean(r[1] for r in self.results if r[0] == best)
+            self.speed = [round(before, 1), round(after, 1)]
+            self.finish(best, f"faster without {sorted(best)} (FPS {text})")
+        else:
+            # this may have been a menu or a film at its own rate: a second time before it is settled
+            self.speed_tries += 1
+            self.speed_at = time.monotonic() + self.SPEED_AGAIN_S
+            self.finish((), f"no core set is faster (FPS {text})", keep=False)
+            self.t0 = time.monotonic()
+            if self.speed_tries >= 2 or self.rechecked:
+                self.speed = False
+                self.on_result({"off": [], "saves": None, "speed": False, "power": False})
+        return self.off
+
+    def test(self, now, steady, gpu_auto):
+        el = now - self.t0
+        down = self.phase % 2 == 1
+        if not steady:
+            self.abort("scene changed during the test")
+            return self.off
+        if el >= self.SETTLE_S:
+            w = power_w()
+            if w is not None:
+                self.samples.append(w)
+        if el >= 1.5:
+            stats = self.fps.ref.stats(min(el - 1.0, 3.0))
+            if down and stats is not None and stats[0] < self.fps.ref.goal() * 0.95:
+                self.finish((), f"{stats[0]:.1f} FPS without cores {self.cand}: they are needed")
+                return self.off
+        if el >= self.SETTLE_S + self.MEASURE_S:
+            stats = self.fps.ref.stats(self.MEASURE_S)
+            if stats is None or not self.samples:
+                self.abort("no frames during the test")
+                return self.off
+            work = gpu_auto.work(self.MEASURE_S) if gpu_auto is not None else None
+            self.rounds.append((statistics.fmean(self.samples), stats[0], stats[1], work))
+            self.samples, self.t0 = [], now
+            self.phase += 1
+            down = self.phase % 2 == 1
+            if self.phase >= self.PAIRS * 2:
+                self.verdict()
+                return self.off
+        return set(self.cand) if down else set()
+
+    def verdict(self):
+        on, off = self.rounds[0::2], self.rounds[1::2]
+        works = [r[3] for r in self.rounds if r[3]]
+        if works and max(works) > min(works) * 1.25 + 10:
+            self.abort(f"GPU work moved {min(works):.0f}-{max(works):.0f} MHz during the test")
+            return
+        diffs = [a[0] - b[0] for a, b in zip(on, off)]
+        gain = statistics.fmean(diffs)
+        noise = statistics.stdev(diffs) / len(diffs) ** 0.5
+        watts = statistics.fmean(r[0] for r in on)
+        pace_on, pace_off = statistics.median(r[2] for r in on), statistics.median(r[2] for r in off)
+        text = f"cores {self.cand} off: {gain:+.2f} W saved of {watts:.2f} (noise {noise:.2f}), p97 {pace_on:.1f} -> {pace_off:.1f} ms"
+        if gain > max(watts * self.MIN_SAVE, 2 * noise) and pace_off <= pace_on * 1.08 + 1:
+            self.finish(self.cand, text + ", kept", round(gain, 2))
+        else:
+            self.finish((), text + ", not worth it")
 
 
 def clean_env():
@@ -1010,7 +1761,7 @@ def mangohud_conf(appid):
 
 def mangohud_fps(cfg):
     """The MangoHud limit for a game: its target when MangoHud is the chosen lock, else 0 (no limit)."""
-    if not isinstance(cfg, dict) or cfg.get("enabled") is False or game_mode(cfg) == "off":
+    if not isinstance(cfg, dict) or cfg.get("enabled") is False:
         return 0
     return (fps_target(cfg) or 0) if limiter_of(cfg) == "mangohud" else 0
 
@@ -1077,8 +1828,7 @@ class FpsLimiter:
         return False
 
     def update(self, appid, cfg, reapers):
-        mode = game_mode(cfg)
-        fps = fps_target(cfg) if mode != "off" else None
+        fps = fps_target(cfg)
         kind = limiter_of(cfg) if appid and fps else "off"
         try:
             if appid:
@@ -1110,8 +1860,185 @@ class FpsLimiter:
             return None
         return frame_stats(frames)[0] <= self.fps * 1.08
 
+
+OLD_DIR = "energia-por-jogo"  # the plugin's folder before it was called Aparejo; Decky names the settings after it
+
+
+def adopt_old_settings():
+    """Installed by hand as energia-por-jogo, then updated from a release zip (folder Aparejo): Decky gives the plugin a
+    new, empty settings folder. Bring the profiles along, and point the old MangoHud folder (its path is in the games'
+    launch options) at the new one."""
+    here = os.path.normpath(decky.DECKY_PLUGIN_SETTINGS_DIR)
+    old = os.path.join(os.path.dirname(here), OLD_DIR)
+    if old == here or os.path.exists(SETTINGS) or not os.path.isfile(os.path.join(old, "games.json")):
+        return False
+    os.makedirs(here, exist_ok=True)
+    with open(os.path.join(old, "games.json"), encoding="utf-8") as f:
+        text = f.read()
+    json.loads(text)  # a broken file is not worth copying
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, SETTINGS)
+    old_mh = os.path.join(old, "mangohud")
+    os.makedirs(MANGOHUD_DIR, exist_ok=True)
+    os.chmod(MANGOHUD_DIR, 0o755)
+    if os.path.isdir(old_mh) and not os.path.islink(old_mh):
+        os.rename(old_mh, old_mh + ".old")
+        os.symlink(MANGOHUD_DIR, old_mh)
+    decky.logger.info(f"profiles brought over from {old}")
+    return True
+
+
+class UpdateError(Exception):
+    """Its text is a key the panel translates: network, github, no_zip, checksum, bad_zip, not_newer."""
+
+
+class Updater:
+    """New versions from the project's GitHub releases (Decky only updates plugins of its own store).
+
+    One GET to GitHub's public API, at most once a day by itself and never when turned off; nothing about the player is
+    sent. Installing goes through Decky's own install-from-URL, which asks the player and checks the sha256. Decky
+    removes the old plugin before it checks, so the zip is downloaded and verified here first."""
+    REPO = "HugareBR/aparejo"
+    EVERY_S = 24 * 3600
+    AGAIN_S = 3600
+    MAX_ZIP = 16 << 20
+    FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "update.json")
+    CA_FILES = ("/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem")
+    RX = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        try:
+            with open(self.FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            self.data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            self.data = {}
+
+    @classmethod
+    def version(cls, text):
+        m = cls.RX.match(str(text or "").strip())
+        return tuple(int(x) for x in m.groups()) if m else None
+
+    @staticmethod
+    def installed():
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "package.json"), encoding="utf-8") as f:
+                return str(json.load(f).get("version") or "")
+        except (OSError, ValueError):
+            return ""
+
+    def newer(self):
+        latest = self.version(self.data.get("latest"))
+        return bool(latest and self.data.get("url") and latest > (self.version(self.installed().split("-")[0]) or (0,)))
+
+    def state(self):
+        return {"installed": self.installed(), "latest": self.data.get("latest"), "available": self.newer(),
+                "auto": self.data.get("auto") is not False, "checked": self.data.get("checked"),
+                "error": self.data.get("error")}
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.FILE), exist_ok=True)
+        with open(self.FILE + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=1)
+        os.replace(self.FILE + ".tmp", self.FILE)
+
+    def get(self, url, limit, accept="*/*"):
+        import ssl
+        ca = next((c for c in self.CA_FILES if os.path.exists(c)), None)
+        req = urllib.request.Request(url, headers={"User-Agent": "Aparejo", "Accept": accept})
+        try:
+            with urllib.request.urlopen(req, timeout=20, context=ssl.create_default_context(cafile=ca)) as r:
+                data = r.read(limit + 1)
+        except urllib.error.HTTPError as exc:
+            raise UpdateError("github") from exc
+        except (OSError, ValueError) as exc:
+            raise UpdateError("network") from exc
+        if len(data) > limit:
+            raise UpdateError("bad_zip")
+        return data
+
+    def due(self):
+        if self.data.get("auto") is False:
+            return False
+        age = time.time() - (self.data.get("checked") or 0)
+        return not 0 <= age < (self.AGAIN_S if self.data.get("error") else self.EVERY_S)
+
+    def check(self, force=False):
+        with self.lock:
+            if not force and not self.due():
+                return self.state()
+            self.data["checked"] = time.time()
+            try:
+                raw = self.get(f"https://api.github.com/repos/{self.REPO}/releases/latest", 1 << 20,
+                               "application/vnd.github+json")
+                try:
+                    rel = json.loads(raw)
+                    ver = ".".join(str(x) for x in self.version(rel["tag_name"]))
+                    assets = {a["name"]: a for a in rel["assets"]}
+                except (ValueError, KeyError, TypeError) as exc:
+                    raise UpdateError("github") from exc
+                asset = assets.get(f"Aparejo-v{ver}.zip") or {}
+                url, digest = str(asset.get("browser_download_url") or ""), str(asset.get("digest") or "")
+                ok = url.startswith(f"https://github.com/{self.REPO}/releases/download/")
+                self.data.update(latest=ver, url=url if ok else None, error=None,
+                                 sha256=digest[7:].lower() if re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest) else None)
+                decky.logger.info(f"update check: latest {ver}, installed {self.installed()}")
+            except UpdateError as exc:
+                self.data["error"] = str(exc)
+                decky.logger.warning(f"update check: {exc} ({exc.__cause__})")
+            self.save()
+            return self.state()
+
+    def set_auto(self, on):
+        self.data["auto"] = bool(on)
+        self.save()
+        return self.state()
+
+    def prepare(self):
+        """The arguments for Decky's utilities/install_plugin, after downloading and checking the zip."""
+        with self.lock:
+            if not self.newer():
+                raise UpdateError("not_newer")
+            ver, sha = self.data["latest"], self.data.get("sha256")
+            if not sha:
+                raise UpdateError("checksum")
+            blob = self.get(self.data["url"], self.MAX_ZIP)
+            if hashlib.sha256(blob).hexdigest() != sha:
+                raise UpdateError("checksum")
+            try:
+                z = zipfile.ZipFile(io.BytesIO(blob))
+                roots = {n.split("/")[0] for n in z.namelist()}
+                root = roots.pop() if len(roots) == 1 else ""
+                good = json.loads(z.read(f"{root}/plugin.json"))["name"] == "Aparejo" and \
+                    json.loads(z.read(f"{root}/package.json"))["version"] == ver and \
+                    z.read(f"{root}/main.py") and z.read(f"{root}/dist/index.js")
+            except (zipfile.BadZipFile, KeyError, ValueError) as exc:
+                raise UpdateError("bad_zip") from exc
+            if not good:
+                raise UpdateError("bad_zip")
+            decky.logger.info(f"update {ver}: zip checked, handing it to Decky")
+            return {"url": self.data["url"], "name": "Aparejo", "version": ver, "hash": sha}
+
+
+def migrate(games):
+    """Before 0.3.0 an FPS target did nothing with fixed clocks. Now the lock holds in every mode, so for those games
+    it starts turned off: updating changes nothing until the player asks for it."""
+    changed = False
+    for cfg in games.values():
+        if isinstance(cfg, dict) and not cfg.get("v"):
+            if game_mode(cfg) == "off" and fps_target(cfg):
+                cfg["limiter"] = "off"
+            cfg["v"] = 3
+            changed = True
+    return changed
+
+
 class Plugin:
     games = {}
+    fps_next = cores_next = 0.0
     limiter = None
     active = None
     restore_at = None
@@ -1132,6 +2059,13 @@ class Plugin:
     fps_error = ""
     probe = None
     ref = None
+    cores = None
+    meter = None
+    core_auto = None
+    policies = ()
+    soft_key = None
+    updater = None
+    update_task = None
 
     # ---- settings -------------------------------------------------------------------------------------------
     def load(self):
@@ -1153,7 +2087,7 @@ class Plugin:
     # ---- applying -------------------------------------------------------------------------------------------
     def apply(self, cfg, first):
         mode = game_mode(cfg)
-        # With the CPU automatic, FpsAuto owns the CPU caps (the saved ones are its ceilings).
+        # With the CPU automatic, CpuAuto owns the CPU caps (the saved ones are its ceilings).
         for policy in (cpu_policies() if self.fps is None else []):
             khz = (cfg.get("cpu") or {}).get(str(policy["id"]))
             if not isinstance(khz, int):
@@ -1187,11 +2121,49 @@ class Plugin:
             write(os.path.join(gpu["path"], "max_freq"), new_max)
             write(os.path.join(gpu["path"], "min_freq"), new_min)
 
+    def known_policies(self):
+        """The CPU policies, with the ones that vanished because all their cores are off kept from before."""
+        now = cpu_policies()
+        ids = {p["id"] for p in now}
+        out = sorted(now + [p for p in self.policies if p["id"] not in ids], key=lambda p: p["id"])
+        self.policies = out
+        return out
+
+    def game_pids(self):
+        return list(self.auto.pids_all) if self.auto is not None else []
+
+    @staticmethod
+    def game_procs(reapers):
+        """Every process of the game (not just the ones on the GPU)."""
+        out = set()
+        for pid in reapers:
+            out |= set(descendants(pid)) | {pid}
+        return out
+
+    def soft_update(self, cfg):
+        """Ceilings and floor moved in the panel: the running search goes on within them."""
+        gpu = gpu_device()
+        if gpu:
+            self.auto_ceiling = cfg.get("gpu_max") if isinstance(cfg.get("gpu_max"), int) else gpu["freqs"][-1]
+            self.auto_floor = cfg.get("gpu_min") if isinstance(cfg.get("gpu_min"), int) else 0
+        if self.fps is not None:
+            self.fps.set_ceilings({int(k): v for k, v in (cfg.get("cpu") or {}).items() if isinstance(v, int)})
+
+    def update_cores(self, cfg):
+        """Turns off what this game's profile asks for (nothing without a game)."""
+        off = set(manual_off(cfg))
+        if self.core_auto is not None and cfg:
+            off |= self.core_auto.off if self.core_auto.state == "on" else set()
+            if self.core_auto.state in ("test", "speed"):
+                return  # auto_loop is switching them
+        if self.cores.apply(off) and self.fps is not None:
+            self.fps.write_all()  # a policy that comes back has its own cap again
+
     def update_controllers(self, target, reapers):
-        """Starts/stops, for the running game, the frame probe, GpuAuto and FpsAuto as its mode asks."""
+        """Starts/stops, for the running game, the frame probe, GpuAuto and CpuAuto as its mode asks."""
         cfg = self.games.get(target) if target else None
         mode = game_mode(cfg)
-        fps = fps_target(cfg) if mode != "off" else None
+        fps = fps_target(cfg)
         want_cpu = mode in ("cpu", "both") and fps is not None
         want_gpu = mode in ("gpu", "both")
         gpu = gpu_device()
@@ -1201,8 +2173,11 @@ class Plugin:
         # restart everything when the game or what was saved for it changes (an edit in the panel)
         key = None
         if target and (want_gpu_obj or want_cpu or fps):
-            key = (target, mode, fps, json.dumps(cfg.get("cpu") or {}, sort_keys=True), cfg.get("gpu_max"),
-                   cfg.get("gpu_min"))
+            key = (target, mode, fps, want_cpu and cfg.get("cores_auto") is not False, tuple(manual_off(cfg)))
+        soft = json.dumps([cfg.get("cpu"), cfg.get("gpu_max"), cfg.get("gpu_min")], sort_keys=True) if cfg else None
+        if key is not None and key == self.auto_key and soft != self.soft_key:
+            self.soft_update(cfg)
+        self.soft_key = soft
         if key == self.auto_key and not (key and want_gpu_obj and self.auto is None):
             if self.auto is not None:
                 force = reapers != self.auto.reapers
@@ -1214,6 +2189,8 @@ class Plugin:
         self.auto = None
         self.fps = None
         self.ref = None
+        self.core_auto = None
+        self.meter.reset()
         if not fps and self.probe is not None:
             self.probe.close()
             self.probe = None
@@ -1231,11 +2208,8 @@ class Plugin:
                 self.fps_error = f"sem leitura de FPS ({exc})"
                 decky.logger.error(f"frame probe: {exc!r}")
         learned = cfg.get("fps_learned") if (cfg.get("fps_learned") or {}).get("target") == fps else None
-        if learned and not isinstance(learned.get("fps"), (int, float)):
-            # learned by 0.1.6, without the FPS the game makes at full clocks: for a game that does not hold the
-            # target (8 of the 20 saved ones) the goal would be the target, and the GPU pushed to its top. Measure
-            # once again from the ceilings; the new entry has it.
-            learned = None
+        if learned and (learned.get("v") != 3 or not isinstance(learned.get("fps"), (int, float))):
+            learned = None  # from before 0.3.0: nearly always just the ceilings
         if fps and self.probe is not None:
             base = float(learned["p97"]) if want_cpu and learned and learned.get("p97") else None
             base_fps = learned.get("fps") if base and isinstance(learned.get("fps"), (int, float)) else None
@@ -1249,7 +2223,7 @@ class Plugin:
             decky.logger.info(f"GPU auto ({'control' if want_gpu else 'measure'}) on for {target}, "
                               f"{len(self.auto.pids)} GPU process(es)")
         if want_cpu and self.ref is not None:
-            policies = cpu_policies()
+            policies = self.known_policies()
             ceilings = {}
             for p in policies:
                 khz = (cfg.get("cpu") or {}).get(str(p["id"]))
@@ -1258,38 +2232,72 @@ class Plugin:
             def save_learned(found, appid=target, value=fps):
                 game = self.games.get(appid)
                 if isinstance(game, dict) and game.get("fps_target") == value:
+                    cores = (game.get("fps_learned") or {}).get("cores")
                     game["fps_learned"] = {**found, "target": value}
+                    if cores is not None and "cores" not in found:
+                        game["fps_learned"]["cores"] = cores
                     try:
                         self.store()
                     except OSError as exc:
                         decky.logger.warning(f"save learned floors: {exc}")
 
-            self.fps = FpsAuto(fps, policies, ceilings, learned if want_cpu else None, save_learned, self.ref)
+            self.fps = CpuAuto(fps, policies, ceilings, learned if want_cpu else None, save_learned, self.ref,
+                               self.meter)
+            if key[3]:
+                def save_cores(result):
+                    game = self.games.get(target)
+                    entry = game.get("fps_learned") if isinstance(game, dict) else None
+                    save_learned({**(entry or self.fps.learned_entry(self.fps.caps())), "cores": result})
+
+                chosen = [] if self.cores.noted else narrowed(reapers)
+                if chosen:
+                    decky.logger.info(f"core auto: off, the game was started on cores {chosen} only")
+                self.core_auto = None if chosen else CoreAuto(self.cores, self.meter, self.fps, manual_off(cfg), policies,
+                                          (learned or {}).get("cores"), save_cores)
             self.fps_appid = target
             decky.logger.info(f"FPS target {fps} ({mode}) on for {target}, ceilings {ceilings}, learned {learned}")
 
     async def auto_loop(self):
-        fps_next = 0.0
         while True:
-            auto, fps, ref, probe = self.auto, self.fps, self.ref, self.probe
-            if (auto is not None or fps is not None) and self.active:
-                if auto is not None:
-                    try:
-                        await asyncio.to_thread(auto.step, self.auto_ceiling, self.auto_floor)
-                    except Exception as exc:
-                        decky.logger.error(f"gpu auto: {exc!r}")
-                if probe is not None and time.monotonic() >= fps_next:
-                    fps_next = time.monotonic() + 1.0
-                    try:
-                        if ref is not None:
-                            ref.update()
-                        if fps is not None:
-                            await asyncio.to_thread(fps.step, probe, auto)
-                    except Exception as exc:
-                        decky.logger.error(f"fps auto: {exc!r}")
+            if (self.auto is not None or self.fps is not None or self.ref is not None) and self.active:
+                await asyncio.to_thread(self.auto_pass)  # one hop per pass: the hop costs as much as the work
                 await asyncio.sleep(GpuAuto.PERIOD_S)
             else:
                 await asyncio.sleep(0.5)
+
+    def auto_pass(self):
+        auto, fps, ref, probe = self.auto, self.fps, self.ref, self.probe
+        now = time.monotonic()
+        if auto is not None:
+            try:
+                auto.step(self.auto_ceiling, self.auto_floor)
+            except Exception as exc:
+                decky.logger.error(f"gpu auto: {exc!r}")
+        if probe is None or now < self.fps_next:
+            return
+        self.fps_next = now + CpuAuto.CHECK_S
+        try:
+            if ref is not None:
+                ref.update()
+            if fps is None:
+                return
+            if auto is not None:
+                self.meter.update(auto.pids_all)
+            fps.step(probe, auto)
+            if self.core_auto is not None and ref is not None and ref.base is not None and now >= self.cores_next:
+                self.cores_next = now + 1.0
+                self.step_cores(auto)
+        except Exception as exc:
+            decky.logger.error(f"fps auto: {exc!r}")
+
+    def step_cores(self, auto):
+        with self.core_lock:
+            ca = self.core_auto
+            if ca is None or not self.active:
+                return
+            off = ca.step(auto)
+            if self.cores.apply(off | ca.base) and self.fps is not None:
+                self.fps.write_all()
 
     def tick(self):
         games = self.scan.games()
@@ -1303,6 +2311,8 @@ class Plugin:
                 break
         self.update_controllers(target, games.get(target, []))
         self.limiter.update(target, self.games.get(target) if target else None, games.get(target, []))
+        if games.get(target):
+            self.cores.procs = lambda reapers=tuple(games[target]): self.game_procs(reapers)
         if self.ref is not None:
             self.ref.hitches = self.limiter.kind != "gamescope"
         if target:
@@ -1313,6 +2323,8 @@ class Plugin:
             self.active = target
             self.missing = 0
             self.restore_at = None
+            with self.core_lock:
+                self.update_cores(self.games[target])
             self.apply(self.games[target], first)
             return
         if self.active and self.active in running and not self.games.get(self.active, {}).get("enabled", False):
@@ -1325,6 +2337,8 @@ class Plugin:
             self.missing = 0
             decky.logger.info(f"game {self.active} gone: restoring the Armada profile")
             self.active = None
+            with self.core_lock:
+                self.update_cores(None)  # before the reload: it writes the caps of every policy
             powerd_reload()
             # Again a little later: Vela's GPU floor restores its own saved min on its 10 s pass.
             self.restore_at = time.monotonic() + 12
@@ -1342,11 +2356,23 @@ class Plugin:
 
     # ---- frontend calls -------------------------------------------------------------------------------------
     async def get_state(self):
-        policies = await asyncio.to_thread(cpu_policies)
+        policies = await asyncio.to_thread(self.known_policies)
+        await asyncio.to_thread(self.meter.update, self.game_pids())
         gpu = await asyncio.to_thread(gpu_device)
         running = list(self.running)  # from the last tick (every 2 s)
         auto, fps, ref = self.auto, self.fps, self.ref
+        core_auto = self.core_auto
+        online = Cores.online()
+        busy = dict(self.meter.busy)
+        used, crit = self.meter.used(), self.meter.crit()
         return {
+            "cores": [{"id": c, "on": c in online and c not in self.cores.ban, "busy": round(busy.get(c, 0.0), 2)} for c in Cores.present()],
+            "core_auto": None if core_auto is None else {
+                "appid": self.fps_appid, "state": core_auto.state, "off": sorted(core_auto.off or core_auto.cand
+                                                                                 if core_auto.state in ("test", "speed")
+                                                                                 else core_auto.off),
+                "saves": core_auto.saved, "speed": core_auto.speed or None},
+            "usage": None if used is None else {"cores": round(used, 1), "crit": round(crit or 0.0, 2)},
             "policies": [{k: p[k] for k in ("id", "cpus", "freqs", "max")} for p in policies],
             "gpu": None if not gpu else {k: gpu[k] for k in ("freqs", "max", "min", "governor")},
             "games": self.games,
@@ -1359,10 +2385,11 @@ class Plugin:
                 "mhz": (gpu["max"] // 1000000) if gpu else 0, "processes": len(auto.pids)},
             "fps": None if fps is None else {
                 "appid": self.fps_appid, "target": fps.target, "fps": round(fps.fps, 1),
-                "state": fps.state, "cpu": {k: v // 1000 for k, v in fps.caps().items()}},
+                "state": "idle" if fps.idle_fault else fps.state, "cpu": {k: v // 1000 for k, v in fps.caps().items()}},
             "live_fps": None if ref is None or fps is not None else {
                 "appid": self.auto_appid, "target": ref.target, "fps": round(frame_stats(ref.probe.window(1.0))[0], 1)},
             "fps_error": self.fps_error,
+            "update": self.updater.state(),
             "limiter": {"appid": self.active, "kind": self.limiter.kind, "fps": self.limiter.fps, "holds": self.limiter.holds(self.probe)},
             "mangohud": {"env": MANGOHUD_ENV, "dir": MANGOHUD_DIR},
         }
@@ -1383,6 +2410,10 @@ class Plugin:
         target = cfg.get("fps_target")
         if isinstance(target, (int, float)) and 10 <= int(target) <= 240:
             clean["fps_target"] = int(target)
+        clean["v"] = 3
+        clean["cores_off"] = manual_off(cfg)
+        if cfg.get("cores_auto") is False:
+            clean["cores_auto"] = False
         mode = game_mode(cfg)
         if mode in ("cpu", "both") and "fps_target" not in clean:
             clean["fps_target"] = 30  # the CPU has nothing to aim at without one
@@ -1421,10 +2452,49 @@ class Plugin:
         await asyncio.to_thread(self.tick)
         return await self.get_state()
 
+    async def update_state(self):
+        return self.updater.state()
+
+    async def update_check(self):
+        return await asyncio.to_thread(self.updater.check, True)
+
+    async def update_auto(self, on):
+        return await asyncio.to_thread(self.updater.set_auto, on)
+
+    async def update_prepare(self):
+        """{"ok": install arguments} or {"error": key}: an exception would reach the panel as a stack trace."""
+        try:
+            return {"ok": await asyncio.to_thread(self.updater.prepare)}
+        except UpdateError as exc:
+            decky.logger.warning(f"update: {exc} ({exc.__cause__})")
+            return {"error": str(exc)}
+
+    async def update_loop(self):
+        await asyncio.sleep(45)  # after a boot the Wi-Fi is not there yet
+        while True:
+            try:
+                await asyncio.to_thread(self.updater.check)
+            except Exception as exc:
+                decky.logger.error(f"update check: {exc!r}")
+            await asyncio.sleep(1800)
+
     # ---- lifecycle ------------------------------------------------------------------------------------------
     async def _main(self):
         self.games, self.active, self.restore_at = {}, None, None
+        try:
+            adopt_old_settings()
+        except (OSError, ValueError) as exc:
+            decky.logger.error(f"old settings: {exc!r}")
         self.load()
+        self.updater = Updater()
+        if migrate(self.games):
+            try:
+                self.store()
+            except OSError as exc:
+                decky.logger.warning(f"migrate: {exc}")
+        self.core_lock = threading.Lock()
+        self.cores, self.meter, self.core_auto = Cores(), CpuMeter(), None
+        self.policies, self.soft_key = (), None
         self.auto, self.auto_appid, self.auto_key = None, None, None
         self.fps, self.ref = None, None
         self.scan, self.running = ProcScan(), ()
@@ -1437,19 +2507,22 @@ class Plugin:
                     decky.logger.warning(f"mangohud config: {exc}")
         self.task = asyncio.get_event_loop().create_task(self.loop())
         self.auto_task = asyncio.get_event_loop().create_task(self.auto_loop())
+        self.update_task = asyncio.get_event_loop().create_task(self.update_loop())
         decky.logger.info(f"Aparejo ready, {len(self.games)} game(s)")
 
     async def _unload(self):
-        for task in (self.task, self.auto_task):
+        for task in (self.task, self.auto_task, self.update_task):
             if task:
                 task.cancel()
         self.auto = None
         self.fps = None
         self.ref = None
+        self.core_auto = None
         if self.probe is not None:
             self.probe.close()
             self.probe = None
-
+        with self.core_lock:
+            self.cores.apply(())
         if self.active:
             # Don't wait for it: Decky kills a plugin that takes more than a few seconds to unload.
             try:

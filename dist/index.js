@@ -12,6 +12,7 @@ catch {
     api = internalAPIConnection.connect(1, manifest.name);
 }
 const call = api.call;
+const toaster = api.toaster;
 
 const { useState, useEffect, useRef } = SP_REACT;
 const h = SP_JSX.jsx;
@@ -23,7 +24,7 @@ const khzToMhz = (khz) => Math.round(khz / 1000);
 // ---- languages: Steam's own language picks the text (English when it has none of these) ----
 const STRINGS = {
     en: {
-        mode_off: "Fixed", lim_gamescope: "Steam", lim_off: "Game",
+        mode_off: "Fixed", lim_gamescope: "Steam", lim_off: "No lock",
         modetxt_off: "Fixed clocks: the limits below apply.",
         modetxt_gpu: "The GPU looks for the lowest clock that keeps up with the game. The CPU stays at the limits below.",
         modetxt_cpu: "The CPU looks for the lowest clock that holds the target. The GPU stays at the limits below.",
@@ -31,13 +32,13 @@ const STRINGS = {
         st_base: "measuring", st_gpu: "tuning the GPU", st_down: "looking for the lowest clock", st_hold: "stable", st_recover: "recovering",
         limtxt_gamescope: "Steam's frame limiter (gamescope). Applies at once and goes back to normal when the game closes.",
         limtxt_mangohud: "Invisible MangoHud inside the game. Turns on and off at once (only the first launch after the profile is made needs a restart of the game).",
-        limtxt_off: "The game locks its own FPS: set it in the game's graphics options.",
+        limtxt_off: "Nothing is limited from here: the game runs free, or at the limit set in its own options.",
         core_small: "Small cores", core_mid: "Mid cores", core_big: "Big cores", cluster: "Cluster {0}", game_n: "Game {0}",
         loading: "Loading…", nogame_title: "No game running",
         nogame_text: "Open a game and come back here. Settings are saved per game and come back on their own when it starts; outside them Armada's power profile applies.",
         own_label: "Own settings", own_on: "Saved for this game; they come back on their own when it starts.", own_off: "Off: Armada's power profile applies.",
-        auto_label: "Automatic", fps_label: "FPS target: {0}", fps_none: "FPS target: none",
-        fps_desc_on: "Clocks go down to the lowest that holds this target.", fps_desc_off: "No target: the GPU only follows how busy it is.",
+        auto_label: "Automatic", fps_label: "FPS target: {0}", fps_none: "FPS: no target",
+        fps_desc_on: "Clocks go down to the lowest that holds this target.", fps_desc_off: "No target: nothing is locked, and the automatic GPU only follows how busy it is.",
         lock_label: "Lock FPS with",
         mh_method_label: "MangoHud lock type", mhm_early: "Early: waits before showing each frame. The most even frame pacing (smoothest picture), with a little more input delay. Recommended.", mhm_late: "Late: waits after showing each frame. The lowest input delay, but frame times can be a little less even (MangoHud's own default).",
         status_fps: "{0} FPS  ·  target {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1}% busy", applying: "Applying…",
@@ -49,9 +50,30 @@ const STRINGS = {
         note_userspace: "Steam's manual GPU clock is on; the GPU limits here only apply with it off.",
         learned: "Learned: CPU {0} MHz. The next session starts from there.", forget: "Restart learning",
         limits_auto: "Automatic limits", limits: "Limits", error: "Error: {0}", mh_read_err: "could not read the game's launch options",
+        fps_desc_fixed: "The lock below holds the game at this rate, also with fixed clocks.",
+        st_idle: "waiting (loading or menu)",
+        cores_title: "CPU cores",
+        cores_help: "Press a core to turn it off or on for this game. Some games run much better on fewer cores; in most it changes little. Core 0 always stays on for the system: turning it off only keeps the game out of it.",
+        cores_all: "All cores", cores_only_big: "Big cores only", cores_few: "Big + 2 small",
+        cores_fast: "Cores {0} off: {1} → {2} FPS, measured.",
+        cores_auto: "Turn cores off automatically",
+        cores_auto_desc: "Tries it once per game and keeps cores off only when the measure shows more FPS (in a game that misses its target) or less power at the same FPS.",
+        cores_test: "Measuring without cores {0}…",
+        cores_kept: "Cores {0} off: {1} W less, measured.",
+        cores_no: "Measured: this game gains nothing from fewer cores.",
+        status_use: "The game uses {0} of {1} cores",
+        up_button: "Update to {0}",
+        up_busy: "Downloading and checking…",
+        up_confirm: "Confirm in Decky's window, on Steam's main screen (behind the game).",
+        up_new: "Aparejo {0} is available",
+        up_check: "Check for updates",
+        up_latest: "Up to date.",
+        up_auto: "Check for updates by itself",
+        up_err: "Could not check for updates. Is the Wi-Fi on?",
+        up_err_sum: "The download did not pass the check; nothing was installed.",
     },
     pt: {
-        mode_off: "Fixo", lim_gamescope: "Steam", lim_off: "Jogo",
+        mode_off: "Fixo", lim_gamescope: "Steam", lim_off: "Sem trava",
         modetxt_off: "Clocks fixos: valem os limites abaixo.",
         modetxt_gpu: "A GPU busca o menor clock que dá conta do jogo. A CPU fica nos limites abaixo.",
         modetxt_cpu: "A CPU busca o menor clock que segura a meta. A GPU fica nos limites abaixo.",
@@ -59,13 +81,13 @@ const STRINGS = {
         st_base: "medindo", st_gpu: "ajustando a GPU", st_down: "procurando o menor clock", st_hold: "estável", st_recover: "recuperando",
         limtxt_gamescope: "Trava do Steam (gamescope). Vale na hora e volta ao normal quando o jogo fecha.",
         limtxt_mangohud: "MangoHud invisível dentro do jogo. Liga e desliga na hora (só na primeira vez que o jogo tem perfil é preciso reabri-lo).",
-        limtxt_off: "O próprio jogo trava o FPS: ajuste nas opções gráficas dele.",
+        limtxt_off: "Nada é limitado por aqui: o jogo roda solto ou no limite das opções dele.",
         core_small: "Núcleos menores", core_mid: "Núcleos médios", core_big: "Núcleos maiores", cluster: "Cluster {0}", game_n: "Jogo {0}",
         loading: "Carregando…", nogame_title: "Nenhum jogo aberto",
         nogame_text: "Abra um jogo e volte aqui. Os ajustes ficam salvos para cada jogo e voltam sozinhos quando ele abrir; fora deles vale o perfil de energia do Armada.",
         own_label: "Ajustes próprios", own_on: "Salvos para este jogo; voltam sozinhos quando ele abrir.", own_off: "Desligado: vale o perfil de energia do Armada.",
-        auto_label: "Automático", fps_label: "Meta de FPS: {0}", fps_none: "Meta de FPS: sem meta",
-        fps_desc_on: "Os clocks descem até o menor que segura essa meta.", fps_desc_off: "Sem meta: a GPU segue só o quanto está ocupada.",
+        auto_label: "Automático", fps_label: "Meta de FPS: {0}", fps_none: "FPS: sem meta",
+        fps_desc_on: "Os clocks descem até o menor que segura essa meta.", fps_desc_off: "Sem meta: nada é travado, e a GPU automática segue só o quanto está ocupada.",
         lock_label: "Travar FPS pelo",
         mh_method_label: "Tipo de trava do MangoHud", mhm_early: "Early: espera antes de mostrar cada quadro. Ritmo de quadros mais regular (imagem mais lisa), com um pouco mais de atraso nos comandos. Recomendado.", mhm_late: "Late: espera depois de mostrar cada quadro. Menor atraso nos comandos, mas o ritmo dos quadros pode ficar um pouco menos regular (padrão do próprio MangoHud).",
         status_fps: "{0} FPS  ·  meta {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1}% ocupada", applying: "Aplicando…",
@@ -77,9 +99,30 @@ const STRINGS = {
         note_userspace: "O clock manual da GPU do Steam está ligado; os limites de GPU daqui só valem com ele desligado.",
         learned: "Aprendido: CPU {0} MHz. A próxima partida começa daí.", forget: "Recomeçar o aprendizado",
         limits_auto: "Limites do automático", limits: "Limites", error: "Erro: {0}", mh_read_err: "não consegui ler as opções de inicialização do jogo",
+        fps_desc_fixed: "A trava abaixo segura o jogo nesse valor, mesmo com clocks fixos.",
+        st_idle: "aguardando (carregando ou menu)",
+        cores_title: "Núcleos da CPU",
+        cores_help: "Aperte um núcleo para desligar ou ligar neste jogo. Alguns jogos rodam bem melhor com menos núcleos; na maioria muda pouco. O núcleo 0 continua ligado para o sistema: desligá-lo só tira o jogo dele.",
+        cores_all: "Todos", cores_only_big: "Só os maiores", cores_few: "Maiores + 2",
+        cores_fast: "Núcleos {0} desligados: {1} → {2} FPS, medido.",
+        cores_auto: "Desligar núcleos sozinho",
+        cores_auto_desc: "Testa uma vez por jogo e só deixa desligado quando a medição mostra mais FPS (em jogo que não alcança a meta) ou menos consumo com o mesmo FPS.",
+        cores_test: "Medindo sem os núcleos {0}…",
+        cores_kept: "Núcleos {0} desligados: {1} W a menos, medido.",
+        cores_no: "Medido: este jogo não ganha nada com menos núcleos.",
+        status_use: "O jogo usa {0} de {1} núcleos",
+        up_button: "Atualizar para a {0}",
+        up_busy: "Baixando e conferindo…",
+        up_confirm: "Confirme na janela do Decky, na tela principal da Steam (atrás do jogo).",
+        up_new: "Aparejo {0} disponível",
+        up_check: "Procurar atualização",
+        up_latest: "Você já tem a versão mais nova.",
+        up_auto: "Procurar atualizações sozinho",
+        up_err: "Não consegui procurar atualizações. O Wi-Fi está ligado?",
+        up_err_sum: "O arquivo baixado não passou na conferência; nada foi instalado.",
     },
     es: {
-        mode_off: "Fijo", lim_gamescope: "Steam", lim_off: "Juego",
+        mode_off: "Fijo", lim_gamescope: "Steam", lim_off: "Sin límite",
         modetxt_off: "Relojes fijos: se aplican los límites de abajo.",
         modetxt_gpu: "La GPU busca el reloj más bajo que da abasto con el juego. La CPU queda en los límites de abajo.",
         modetxt_cpu: "La CPU busca el reloj más bajo que mantiene el objetivo. La GPU queda en los límites de abajo.",
@@ -87,13 +130,13 @@ const STRINGS = {
         st_base: "midiendo", st_gpu: "ajustando la GPU", st_down: "buscando el reloj más bajo", st_hold: "estable", st_recover: "recuperando",
         limtxt_gamescope: "Limitador de Steam (gamescope). Se aplica al instante y vuelve a la normalidad al cerrar el juego.",
         limtxt_mangohud: "MangoHud invisible dentro del juego. Se activa y desactiva al instante (solo el primer inicio tras crear el perfil requiere reiniciar el juego).",
-        limtxt_off: "El propio juego limita los FPS: ajústalo en sus opciones gráficas.",
+        limtxt_off: "Aquí no se limita nada: el juego va libre o con el límite de sus propias opciones.",
         core_small: "Núcleos pequeños", core_mid: "Núcleos medios", core_big: "Núcleos grandes", cluster: "Clúster {0}", game_n: "Juego {0}",
         loading: "Cargando…", nogame_title: "Ningún juego abierto",
         nogame_text: "Abre un juego y vuelve aquí. Los ajustes se guardan por juego y vuelven solos cuando se inicia; fuera de ellos se aplica el perfil de energía de Armada.",
         own_label: "Ajustes propios", own_on: "Guardados para este juego; vuelven solos cuando se inicia.", own_off: "Desactivado: se aplica el perfil de energía de Armada.",
-        auto_label: "Automático", fps_label: "Objetivo de FPS: {0}", fps_none: "Objetivo de FPS: ninguno",
-        fps_desc_on: "Los relojes bajan hasta el mínimo que mantiene este objetivo.", fps_desc_off: "Sin objetivo: la GPU solo sigue cuán ocupada está.",
+        auto_label: "Automático", fps_label: "Objetivo de FPS: {0}", fps_none: "FPS: sin objetivo",
+        fps_desc_on: "Los relojes bajan hasta el mínimo que mantiene este objetivo.", fps_desc_off: "Sin objetivo: no se limita nada y la GPU automática solo sigue cuán ocupada está.",
         lock_label: "Limitar FPS con",
         mh_method_label: "Tipo de límite de MangoHud", mhm_early: "Early: espera antes de mostrar cada fotograma. El ritmo de fotogramas más regular (imagen más fluida), con algo más de retraso de entrada. Recomendado.", mhm_late: "Late: espera después de mostrar cada fotograma. El menor retraso de entrada, pero el ritmo puede ser algo menos regular (predeterminado de MangoHud).",
         status_fps: "{0} FPS  ·  objetivo {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1}% ocupada", applying: "Aplicando…",
@@ -105,9 +148,30 @@ const STRINGS = {
         note_userspace: "El reloj manual de GPU de Steam está activado; los límites de GPU de aquí solo valen con él desactivado.",
         learned: "Aprendido: CPU {0} MHz. La próxima sesión empieza desde ahí.", forget: "Reiniciar el aprendizaje",
         limits_auto: "Límites del modo automático", limits: "Límites", error: "Error: {0}", mh_read_err: "no se pudieron leer las opciones de lanzamiento del juego",
+        fps_desc_fixed: "El límite de abajo mantiene el juego a este ritmo, también con relojes fijos.",
+        st_idle: "en espera (carga o menú)",
+        cores_title: "Núcleos de la CPU",
+        cores_help: "Pulsa un núcleo para apagarlo o encenderlo en este juego. Algunos juegos van mucho mejor con menos núcleos; en la mayoría cambia poco. El núcleo 0 sigue encendido para el sistema: apagarlo solo saca al juego de él.",
+        cores_all: "Todos", cores_only_big: "Solo los grandes", cores_few: "Grandes + 2",
+        cores_fast: "Núcleos {0} apagados: {1} → {2} FPS, medido.",
+        cores_auto: "Apagar núcleos automáticamente",
+        cores_auto_desc: "Lo prueba una vez por juego y solo los deja apagados si la medición muestra más FPS (en un juego que no llega al objetivo) o menos consumo con los mismos FPS.",
+        cores_test: "Midiendo sin los núcleos {0}…",
+        cores_kept: "Núcleos {0} apagados: {1} W menos, medido.",
+        cores_no: "Medido: este juego no gana nada con menos núcleos.",
+        status_use: "El juego usa {0} de {1} núcleos",
+        up_button: "Actualizar a {0}",
+        up_busy: "Descargando y comprobando…",
+        up_confirm: "Confirma en la ventana de Decky, en la pantalla principal de Steam (detrás del juego).",
+        up_new: "Aparejo {0} disponible",
+        up_check: "Buscar actualización",
+        up_latest: "Ya tienes la última versión.",
+        up_auto: "Buscar actualizaciones por sí solo",
+        up_err: "No se pudo buscar actualizaciones. ¿Está activado el Wi-Fi?",
+        up_err_sum: "La descarga no pasó la comprobación; no se instaló nada.",
     },
     fr: {
-        mode_off: "Fixe", lim_gamescope: "Steam", lim_off: "Jeu",
+        mode_off: "Fixe", lim_gamescope: "Steam", lim_off: "Sans limite",
         modetxt_off: "Fréquences fixes : les limites ci-dessous s'appliquent.",
         modetxt_gpu: "Le GPU cherche la fréquence la plus basse qui suffit au jeu. Le CPU reste aux limites ci-dessous.",
         modetxt_cpu: "Le CPU cherche la fréquence la plus basse qui tient l'objectif. Le GPU reste aux limites ci-dessous.",
@@ -115,13 +179,13 @@ const STRINGS = {
         st_base: "mesure", st_gpu: "réglage du GPU", st_down: "recherche de la fréquence la plus basse", st_hold: "stable", st_recover: "récupération",
         limtxt_gamescope: "Limiteur de Steam (gamescope). S'applique tout de suite et revient à la normale à la fermeture du jeu.",
         limtxt_mangohud: "MangoHud invisible dans le jeu. S'active et se désactive tout de suite (seul le premier lancement après la création du profil demande de relancer le jeu).",
-        limtxt_off: "Le jeu limite lui-même ses FPS : réglez-le dans ses options graphiques.",
+        limtxt_off: "Rien n'est limité ici : le jeu tourne librement ou à la limite de ses propres options.",
         core_small: "Petits cœurs", core_mid: "Cœurs moyens", core_big: "Grands cœurs", cluster: "Groupe {0}", game_n: "Jeu {0}",
         loading: "Chargement…", nogame_title: "Aucun jeu lancé",
         nogame_text: "Lancez un jeu et revenez ici. Les réglages sont enregistrés par jeu et reviennent d'eux-mêmes à son lancement ; ailleurs, le profil d'énergie d'Armada s'applique.",
         own_label: "Réglages propres", own_on: "Enregistrés pour ce jeu ; ils reviennent d'eux-mêmes à son lancement.", own_off: "Désactivé : le profil d'énergie d'Armada s'applique.",
-        auto_label: "Automatique", fps_label: "Objectif FPS : {0}", fps_none: "Objectif FPS : aucun",
-        fps_desc_on: "Les fréquences descendent jusqu'à la plus basse qui tient cet objectif.", fps_desc_off: "Sans objectif : le GPU suit seulement sa charge.",
+        auto_label: "Automatique", fps_label: "Objectif FPS : {0}", fps_none: "FPS : aucun objectif",
+        fps_desc_on: "Les fréquences descendent jusqu'à la plus basse qui tient cet objectif.", fps_desc_off: "Sans objectif : rien n'est limité et le GPU automatique suit seulement sa charge.",
         lock_label: "Limiter les FPS avec",
         mh_method_label: "Type de limite MangoHud", mhm_early: "Early : attend avant d'afficher chaque image. Rythme d'images le plus régulier (image plus fluide), avec un peu plus de latence. Recommandé.", mhm_late: "Late : attend après avoir affiché chaque image. Latence la plus faible, mais le rythme peut être un peu moins régulier (défaut de MangoHud).",
         status_fps: "{0} FPS  ·  objectif {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1} % occupé", applying: "Application…",
@@ -133,9 +197,30 @@ const STRINGS = {
         note_userspace: "La fréquence GPU manuelle de Steam est activée ; les limites GPU d'ici ne s'appliquent que si elle est désactivée.",
         learned: "Appris : CPU {0} MHz. La prochaine session part de là.", forget: "Recommencer l'apprentissage",
         limits_auto: "Limites du mode automatique", limits: "Limites", error: "Erreur : {0}", mh_read_err: "impossible de lire les options de lancement du jeu",
+        fps_desc_fixed: "La limite ci-dessous tient le jeu à cette cadence, même à fréquences fixes.",
+        st_idle: "en attente (chargement ou menu)",
+        cores_title: "Cœurs du CPU",
+        cores_help: "Appuyez sur un cœur pour l'éteindre ou l'allumer dans ce jeu. Certains jeux tournent bien mieux avec moins de cœurs ; pour la plupart, cela change peu. Le cœur 0 reste allumé pour le système : l'éteindre en écarte seulement le jeu.",
+        cores_all: "Tous", cores_only_big: "Gros cœurs seuls", cores_few: "Gros + 2 petits",
+        cores_fast: "Cœurs {0} éteints : {1} → {2} FPS, mesuré.",
+        cores_auto: "Éteindre des cœurs automatiquement",
+        cores_auto_desc: "Essaie une fois par jeu et ne les laisse éteints que si la mesure montre plus de FPS (si le jeu n'atteint pas l'objectif) ou moins de consommation à FPS égal.",
+        cores_test: "Mesure sans les cœurs {0}…",
+        cores_kept: "Cœurs {0} éteints : {1} W de moins, mesuré.",
+        cores_no: "Mesuré : ce jeu ne gagne rien avec moins de cœurs.",
+        status_use: "Le jeu utilise {0} cœurs sur {1}",
+        up_button: "Mettre à jour vers {0}",
+        up_busy: "Téléchargement et vérification…",
+        up_confirm: "Confirmez dans la fenêtre de Decky, sur l'écran principal de Steam (derrière le jeu).",
+        up_new: "Aparejo {0} est disponible",
+        up_check: "Rechercher une mise à jour",
+        up_latest: "Vous avez la dernière version.",
+        up_auto: "Rechercher les mises à jour tout seul",
+        up_err: "Impossible de rechercher les mises à jour. Le Wi-Fi est-il activé ?",
+        up_err_sum: "Le fichier n'a pas passé la vérification ; rien n'a été installé.",
     },
     de: {
-        mode_off: "Fest", lim_gamescope: "Steam", lim_off: "Spiel",
+        mode_off: "Fest", lim_gamescope: "Steam", lim_off: "Ohne",
         modetxt_off: "Feste Takte: Es gelten die Grenzen unten.",
         modetxt_gpu: "Die GPU sucht den niedrigsten Takt, der für das Spiel reicht. Die CPU bleibt bei den Grenzen unten.",
         modetxt_cpu: "Die CPU sucht den niedrigsten Takt, der das Ziel hält. Die GPU bleibt bei den Grenzen unten.",
@@ -143,13 +228,13 @@ const STRINGS = {
         st_base: "misst", st_gpu: "stellt die GPU ein", st_down: "sucht den niedrigsten Takt", st_hold: "stabil", st_recover: "erholt sich",
         limtxt_gamescope: "Steams Bildratenbegrenzer (gamescope). Wirkt sofort und wird beim Beenden des Spiels zurückgesetzt.",
         limtxt_mangohud: "Unsichtbares MangoHud im Spiel. Schaltet sofort ein und aus (nur der erste Start nach dem Anlegen des Profils braucht einen Neustart des Spiels).",
-        limtxt_off: "Das Spiel begrenzt seine FPS selbst: in den Grafikoptionen des Spiels einstellen.",
+        limtxt_off: "Hier wird nichts begrenzt: Das Spiel läuft frei oder mit der Grenze aus seinen eigenen Optionen.",
         core_small: "Kleine Kerne", core_mid: "Mittlere Kerne", core_big: "Große Kerne", cluster: "Cluster {0}", game_n: "Spiel {0}",
         loading: "Lädt…", nogame_title: "Kein Spiel geöffnet",
         nogame_text: "Starte ein Spiel und komm hierher zurück. Einstellungen werden pro Spiel gespeichert und beim Start automatisch übernommen; sonst gilt Armadas Energieprofil.",
         own_label: "Eigene Einstellungen", own_on: "Für dieses Spiel gespeichert; werden beim Start automatisch übernommen.", own_off: "Aus: Armadas Energieprofil gilt.",
-        auto_label: "Automatik", fps_label: "FPS-Ziel: {0}", fps_none: "FPS-Ziel: keins",
-        fps_desc_on: "Die Takte sinken bis zum niedrigsten, der dieses Ziel hält.", fps_desc_off: "Ohne Ziel folgt die GPU nur ihrer Auslastung.",
+        auto_label: "Automatik", fps_label: "FPS-Ziel: {0}", fps_none: "FPS: kein Ziel",
+        fps_desc_on: "Die Takte sinken bis zum niedrigsten, der dieses Ziel hält.", fps_desc_off: "Ohne Ziel wird nichts begrenzt, und die automatische GPU folgt nur ihrer Auslastung.",
         lock_label: "FPS begrenzen mit",
         mh_method_label: "MangoHud-Begrenzungsart", mhm_early: "Early: wartet vor dem Anzeigen jedes Bildes. Gleichmäßigste Bildzeiten (flüssigstes Bild), etwas mehr Eingabeverzögerung. Empfohlen.", mhm_late: "Late: wartet nach dem Anzeigen jedes Bildes. Geringste Eingabeverzögerung, Bildzeiten etwas weniger gleichmäßig (MangoHud-Standard).",
         status_fps: "{0} FPS  ·  Ziel {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1} % ausgelastet", applying: "Wird angewendet…",
@@ -161,9 +246,30 @@ const STRINGS = {
         note_userspace: "Steams manueller GPU-Takt ist an; die GPU-Grenzen hier gelten nur, wenn er aus ist.",
         learned: "Gelernt: CPU {0} MHz. Die nächste Sitzung beginnt dort.", forget: "Lernen neu starten",
         limits_auto: "Grenzen der Automatik", limits: "Grenzen", error: "Fehler: {0}", mh_read_err: "Startoptionen des Spiels konnten nicht gelesen werden",
+        fps_desc_fixed: "Die Begrenzung unten hält das Spiel bei diesem Wert, auch mit festen Takten.",
+        st_idle: "wartet (Laden oder Menü)",
+        cores_title: "CPU-Kerne",
+        cores_help: "Drücke auf einen Kern, um ihn für dieses Spiel aus- oder einzuschalten. Manche Spiele laufen mit weniger Kernen deutlich besser, bei den meisten ändert sich wenig. Kern 0 bleibt für das System an: Ausschalten hält nur das Spiel davon fern.",
+        cores_all: "Alle", cores_only_big: "Nur große", cores_few: "Große + 2 kleine",
+        cores_fast: "Kerne {0} aus: {1} → {2} FPS, gemessen.",
+        cores_auto: "Kerne automatisch abschalten",
+        cores_auto_desc: "Probiert es einmal pro Spiel und lässt Kerne nur aus, wenn die Messung mehr FPS zeigt (bei Spielen unter dem Ziel) oder weniger Verbrauch bei gleichen FPS.",
+        cores_test: "Messung ohne Kerne {0}…",
+        cores_kept: "Kerne {0} aus: {1} W weniger, gemessen.",
+        cores_no: "Gemessen: Weniger Kerne bringen bei diesem Spiel nichts.",
+        status_use: "Das Spiel nutzt {0} von {1} Kernen",
+        up_button: "Auf {0} aktualisieren",
+        up_busy: "Wird geladen und geprüft…",
+        up_confirm: "Bitte im Decky-Fenster bestätigen, auf dem Steam-Hauptbildschirm (hinter dem Spiel).",
+        up_new: "Aparejo {0} ist verfügbar",
+        up_check: "Nach Updates suchen",
+        up_latest: "Du hast die neueste Version.",
+        up_auto: "Selbst nach Updates suchen",
+        up_err: "Updates konnten nicht gesucht werden. Ist das WLAN an?",
+        up_err_sum: "Der Download hat die Prüfung nicht bestanden; nichts wurde installiert.",
     },
     it: {
-        mode_off: "Fisso", lim_gamescope: "Steam", lim_off: "Gioco",
+        mode_off: "Fisso", lim_gamescope: "Steam", lim_off: "Nessuno",
         modetxt_off: "Frequenze fisse: valgono i limiti qui sotto.",
         modetxt_gpu: "La GPU cerca la frequenza più bassa che basta al gioco. La CPU resta ai limiti qui sotto.",
         modetxt_cpu: "La CPU cerca la frequenza più bassa che mantiene l'obiettivo. La GPU resta ai limiti qui sotto.",
@@ -171,13 +277,13 @@ const STRINGS = {
         st_base: "misurazione", st_gpu: "regolazione della GPU", st_down: "ricerca della frequenza più bassa", st_hold: "stabile", st_recover: "recupero",
         limtxt_gamescope: "Limitatore di Steam (gamescope). Si applica subito e torna normale alla chiusura del gioco.",
         limtxt_mangohud: "MangoHud invisibile nel gioco. Si attiva e disattiva subito (solo il primo avvio dopo la creazione del profilo richiede di riavviare il gioco).",
-        limtxt_off: "Il gioco limita da sé gli FPS: impostalo nelle sue opzioni grafiche.",
+        limtxt_off: "Qui non si limita nulla: il gioco gira libero o al limite delle sue opzioni.",
         core_small: "Core piccoli", core_mid: "Core medi", core_big: "Core grandi", cluster: "Cluster {0}", game_n: "Gioco {0}",
         loading: "Caricamento…", nogame_title: "Nessun gioco aperto",
         nogame_text: "Apri un gioco e torna qui. Le impostazioni sono salvate per ogni gioco e tornano da sole quando si avvia; altrimenti vale il profilo energetico di Armada.",
         own_label: "Impostazioni proprie", own_on: "Salvate per questo gioco; tornano da sole quando si avvia.", own_off: "Disattivato: vale il profilo energetico di Armada.",
-        auto_label: "Automatico", fps_label: "Obiettivo FPS: {0}", fps_none: "Obiettivo FPS: nessuno",
-        fps_desc_on: "Le frequenze scendono fino alla più bassa che mantiene questo obiettivo.", fps_desc_off: "Senza obiettivo la GPU segue solo il proprio carico.",
+        auto_label: "Automatico", fps_label: "Obiettivo FPS: {0}", fps_none: "FPS: nessun obiettivo",
+        fps_desc_on: "Le frequenze scendono fino alla più bassa che mantiene questo obiettivo.", fps_desc_off: "Senza obiettivo: nulla è limitato e la GPU automatica segue solo il proprio carico.",
         lock_label: "Limita FPS con",
         mh_method_label: "Tipo di limite MangoHud", mhm_early: "Early: attende prima di mostrare ogni fotogramma. Ritmo dei fotogrammi più regolare (immagine più fluida), con un po' più di ritardo dei comandi. Consigliato.", mhm_late: "Late: attende dopo aver mostrato ogni fotogramma. Ritardo dei comandi minimo, ma il ritmo può essere un po' meno regolare (predefinito di MangoHud).",
         status_fps: "{0} FPS  ·  obiettivo {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  {1}% occupata", applying: "Applicazione…",
@@ -189,9 +295,30 @@ const STRINGS = {
         note_userspace: "La frequenza GPU manuale di Steam è attiva; i limiti GPU qui valgono solo se è disattivata.",
         learned: "Appreso: CPU {0} MHz. La prossima sessione parte da qui.", forget: "Ricomincia l'apprendimento",
         limits_auto: "Limiti dell'automatico", limits: "Limiti", error: "Errore: {0}", mh_read_err: "impossibile leggere le opzioni di avvio del gioco",
+        fps_desc_fixed: "Il limite qui sotto tiene il gioco a questo valore, anche con frequenze fisse.",
+        st_idle: "in attesa (caricamento o menu)",
+        cores_title: "Core della CPU",
+        cores_help: "Premi un core per spegnerlo o accenderlo in questo gioco. Alcuni giochi vanno molto meglio con meno core; nella maggior parte cambia poco. Il core 0 resta acceso per il sistema: spegnerlo ne esclude solo il gioco.",
+        cores_all: "Tutti", cores_only_big: "Solo i grandi", cores_few: "Grandi + 2",
+        cores_fast: "Core {0} spenti: {1} → {2} FPS, misurato.",
+        cores_auto: "Spegnere i core automaticamente",
+        cores_auto_desc: "Prova una volta per gioco e li lascia spenti solo se la misura mostra più FPS (in un gioco sotto l'obiettivo) o meno consumo a parità di FPS.",
+        cores_test: "Misura senza i core {0}…",
+        cores_kept: "Core {0} spenti: {1} W in meno, misurato.",
+        cores_no: "Misurato: questo gioco non guadagna nulla con meno core.",
+        status_use: "Il gioco usa {0} core su {1}",
+        up_button: "Aggiorna alla {0}",
+        up_busy: "Download e verifica…",
+        up_confirm: "Conferma nella finestra di Decky, nella schermata principale di Steam (dietro il gioco).",
+        up_new: "Aparejo {0} disponibile",
+        up_check: "Cerca aggiornamenti",
+        up_latest: "Hai già l'ultima versione.",
+        up_auto: "Cerca gli aggiornamenti da solo",
+        up_err: "Impossibile cercare aggiornamenti. Il Wi-Fi è attivo?",
+        up_err_sum: "Il file scaricato non ha superato la verifica; nulla è stato installato.",
     },
     ru: {
-        mode_off: "Фикс.", lim_gamescope: "Steam", lim_off: "Игра",
+        mode_off: "Фикс.", lim_gamescope: "Steam", lim_off: "Нет",
         modetxt_off: "Фиксированные частоты: действуют ограничения ниже.",
         modetxt_gpu: "GPU ищет самую низкую частоту, которой хватает игре. CPU остаётся в пределах ниже.",
         modetxt_cpu: "CPU ищет самую низкую частоту, при которой держится цель. GPU остаётся в пределах ниже.",
@@ -199,13 +326,13 @@ const STRINGS = {
         st_base: "измерение", st_gpu: "настройка GPU", st_down: "поиск минимальной частоты", st_hold: "стабильно", st_recover: "восстановление",
         limtxt_gamescope: "Ограничитель Steam (gamescope). Действует сразу и сбрасывается при закрытии игры.",
         limtxt_mangohud: "Невидимый MangoHud внутри игры. Включается и выключается сразу (перезапуск игры нужен только при первом запуске после создания профиля).",
-        limtxt_off: "Игра сама ограничивает FPS: настройте это в её графических параметрах.",
+        limtxt_off: "Здесь ничего не ограничивается: игра идёт свободно или по пределу из своих настроек.",
         core_small: "Малые ядра", core_mid: "Средние ядра", core_big: "Большие ядра", cluster: "Кластер {0}", game_n: "Игра {0}",
         loading: "Загрузка…", nogame_title: "Игра не запущена",
         nogame_text: "Запустите игру и вернитесь сюда. Настройки сохраняются для каждой игры и применяются сами при её запуске; в остальное время действует профиль питания Armada.",
         own_label: "Свои настройки", own_on: "Сохранены для этой игры; применяются сами при запуске.", own_off: "Выкл.: действует профиль питания Armada.",
-        auto_label: "Автоматика", fps_label: "Цель FPS: {0}", fps_none: "Цель FPS: нет",
-        fps_desc_on: "Частоты опускаются до минимальных, при которых держится эта цель.", fps_desc_off: "Без цели GPU следит только за своей загрузкой.",
+        auto_label: "Автоматика", fps_label: "Цель FPS: {0}", fps_none: "FPS: без цели",
+        fps_desc_on: "Частоты опускаются до минимальных, при которых держится эта цель.", fps_desc_off: "Без цели ничего не ограничивается, а автоматика GPU следит только за его загрузкой.",
         lock_label: "Ограничивать FPS через",
         mh_method_label: "Тип ограничения MangoHud", mhm_early: "Early: ждёт перед показом каждого кадра. Самая ровная подача кадров (самая плавная картинка), чуть больше задержка ввода. Рекомендуется.", mhm_late: "Late: ждёт после показа каждого кадра. Минимальная задержка ввода, но кадры могут идти чуть менее ровно (по умолчанию в MangoHud).",
         status_fps: "{0} FPS  ·  цель {1}  ·  {2}", status_cpu: "CPU {0} МГц", status_gpu: "GPU {0} МГц  ·  загрузка {1}%", applying: "Применяется…",
@@ -217,9 +344,30 @@ const STRINGS = {
         note_userspace: "Ручная частота GPU в Steam включена; ограничения GPU здесь действуют, только когда она выключена.",
         learned: "Выучено: CPU {0} МГц. Следующая сессия начнётся отсюда.", forget: "Начать обучение заново",
         limits_auto: "Пределы автоматики", limits: "Пределы", error: "Ошибка: {0}", mh_read_err: "не удалось прочитать параметры запуска игры",
+        fps_desc_fixed: "Ограничитель ниже держит игру на этом значении, даже при фиксированных частотах.",
+        st_idle: "ожидание (загрузка или меню)",
+        cores_title: "Ядра CPU",
+        cores_help: "Нажмите на ядро, чтобы выключить или включить его для этой игры. Некоторые игры идут заметно лучше на меньшем числе ядер, для большинства разница мала. Ядро 0 остаётся включённым для системы: выключение лишь не пускает на него игру.",
+        cores_all: "Все", cores_only_big: "Только большие", cores_few: "Большие + 2",
+        cores_fast: "Ядра {0} выключены: {1} → {2} FPS, измерено.",
+        cores_auto: "Выключать ядра автоматически",
+        cores_auto_desc: "Проверяет один раз для каждой игры и оставляет ядра выключенными, только если замер показал больше FPS (если игра не держит цель) или меньший расход при том же FPS.",
+        cores_test: "Замер без ядер {0}…",
+        cores_kept: "Ядра {0} выключены: на {1} Вт меньше, измерено.",
+        cores_no: "Измерено: этой игре меньше ядер ничего не даёт.",
+        status_use: "Игра использует {0} из {1} ядер",
+        up_button: "Обновить до {0}",
+        up_busy: "Загрузка и проверка…",
+        up_confirm: "Подтвердите в окне Decky на главном экране Steam (за игрой).",
+        up_new: "Доступен Aparejo {0}",
+        up_check: "Проверить обновления",
+        up_latest: "У вас последняя версия.",
+        up_auto: "Проверять обновления автоматически",
+        up_err: "Не удалось проверить обновления. Wi-Fi включён?",
+        up_err_sum: "Загруженный файл не прошёл проверку; ничего не установлено.",
     },
     ja: {
-        mode_off: "固定", lim_gamescope: "Steam", lim_off: "ゲーム",
+        mode_off: "固定", lim_gamescope: "Steam", lim_off: "制限なし",
         modetxt_off: "クロック固定：下の上限・下限が適用されます。",
         modetxt_gpu: "GPU がゲームに足りる最低のクロックを探します。CPU は下の上限のままです。",
         modetxt_cpu: "CPU が目標を保てる最低のクロックを探します。GPU は下の上限のままです。",
@@ -227,13 +375,13 @@ const STRINGS = {
         st_base: "測定中", st_gpu: "GPU を調整中", st_down: "最低クロックを探索中", st_hold: "安定", st_recover: "回復中",
         limtxt_gamescope: "Steam のフレームリミッター（gamescope）。すぐに効き、ゲーム終了時に元に戻ります。",
         limtxt_mangohud: "ゲーム内の非表示の MangoHud。すぐにオン・オフできます（プロファイル作成後の最初の起動だけゲームの再起動が必要です）。",
-        limtxt_off: "ゲーム自体が FPS を制限します：ゲームのグラフィック設定で調整してください。",
+        limtxt_off: "ここでは制限しません。ゲームは自由に、またはゲーム側の設定の上限で動きます。",
         core_small: "小コア", core_mid: "中コア", core_big: "大コア", cluster: "クラスター {0}", game_n: "ゲーム {0}",
         loading: "読み込み中…", nogame_title: "ゲームが起動していません",
         nogame_text: "ゲームを起動してからここに戻ってください。設定はゲームごとに保存され、起動時に自動で適用されます。それ以外は Armada の電源プロファイルが使われます。",
         own_label: "個別設定", own_on: "このゲーム用に保存済み。起動時に自動で適用されます。", own_off: "オフ：Armada の電源プロファイルが適用されます。",
-        auto_label: "自動", fps_label: "目標 FPS：{0}", fps_none: "目標 FPS：なし",
-        fps_desc_on: "この目標を保てる最低のクロックまで下げます。", fps_desc_off: "目標なし：GPU は使用率だけを見ます。",
+        auto_label: "自動", fps_label: "目標 FPS：{0}", fps_none: "FPS：目標なし",
+        fps_desc_on: "この目標を保てる最低のクロックまで下げます。", fps_desc_off: "目標なし：制限はかからず、自動 GPU は使用率だけを見ます。",
         lock_label: "FPS の制限方法",
         mh_method_label: "MangoHud の制限タイプ", mhm_early: "Early：各フレームを表示する前に待機。フレーム間隔が最も均一（最も滑らか）で、入力遅延はやや増えます。推奨。", mhm_late: "Late：各フレームを表示した後に待機。入力遅延は最小ですが、フレーム間隔がやや不均一になることがあります（MangoHud の既定）。",
         status_fps: "{0} FPS  ·  目標 {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  使用率 {1}%", applying: "適用中…",
@@ -245,9 +393,30 @@ const STRINGS = {
         note_userspace: "Steam の手動 GPU クロックがオンです。ここでの GPU 制限はオフのときだけ有効です。",
         learned: "学習済み：CPU {0} MHz。次回はここから始まります。", forget: "学習をやり直す",
         limits_auto: "自動の範囲", limits: "上限・下限", error: "エラー：{0}", mh_read_err: "ゲームの起動オプションを読み取れませんでした",
+        fps_desc_fixed: "下の制限がこの値を保ちます。クロック固定でも有効です。",
+        st_idle: "待機中（読み込みまたはメニュー）",
+        cores_title: "CPU コア",
+        cores_help: "コアを押すと、このゲームでのオン・オフを切り替えます。コアを減らすと大きく改善するゲームもありますが、多くは大差ありません。コア 0 はシステム用に常にオンで、オフにするとゲームだけが使わなくなります。",
+        cores_all: "すべて", cores_only_big: "大コアのみ", cores_few: "大 + 小2",
+        cores_fast: "コア {0} はオフ：測定で {1} → {2} FPS。",
+        cores_auto: "コアを自動でオフにする",
+        cores_auto_desc: "ゲームごとに一度だけ試し、目標に届かないゲームで FPS が上がるか、同じ FPS で消費電力が下がると測定できたときだけオフのままにします。",
+        cores_test: "コア {0} なしで測定中…",
+        cores_kept: "コア {0} はオフ：測定で {1} W 減。",
+        cores_no: "測定結果：このゲームではコアを減らしても効果がありません。",
+        status_use: "ゲームは {1} コア中 {0} コアを使用",
+        up_button: "{0} に更新",
+        up_busy: "ダウンロードして確認中…",
+        up_confirm: "Steam のメイン画面(ゲームの後ろ)に出る Decky の画面で確認してください。",
+        up_new: "Aparejo {0} が利用できます",
+        up_check: "更新を確認",
+        up_latest: "最新バージョンです。",
+        up_auto: "更新を自動で確認する",
+        up_err: "更新を確認できませんでした。Wi-Fi はオンですか？",
+        up_err_sum: "ダウンロードの検証に失敗しました。何もインストールしていません。",
     },
     ko: {
-        mode_off: "고정", lim_gamescope: "Steam", lim_off: "게임",
+        mode_off: "고정", lim_gamescope: "Steam", lim_off: "제한 없음",
         modetxt_off: "클럭 고정: 아래 한도가 적용됩니다.",
         modetxt_gpu: "GPU가 게임에 충분한 가장 낮은 클럭을 찾습니다. CPU는 아래 한도를 유지합니다.",
         modetxt_cpu: "CPU가 목표를 유지하는 가장 낮은 클럭을 찾습니다. GPU는 아래 한도를 유지합니다.",
@@ -255,13 +424,13 @@ const STRINGS = {
         st_base: "측정 중", st_gpu: "GPU 조정 중", st_down: "최저 클럭 찾는 중", st_hold: "안정", st_recover: "복구 중",
         limtxt_gamescope: "Steam 프레임 제한(gamescope). 즉시 적용되며 게임을 닫으면 원래대로 돌아갑니다.",
         limtxt_mangohud: "게임 안의 보이지 않는 MangoHud. 즉시 켜고 끌 수 있습니다(프로필을 만든 뒤 첫 실행만 게임을 다시 시작해야 합니다).",
-        limtxt_off: "게임이 직접 FPS를 제한합니다: 게임의 그래픽 설정에서 조정하세요.",
+        limtxt_off: "여기서는 제한하지 않습니다. 게임이 자유롭게 또는 게임 자체 설정의 한도로 실행됩니다.",
         core_small: "작은 코어", core_mid: "중간 코어", core_big: "큰 코어", cluster: "클러스터 {0}", game_n: "게임 {0}",
         loading: "불러오는 중…", nogame_title: "실행 중인 게임 없음",
         nogame_text: "게임을 실행한 뒤 여기로 돌아오세요. 설정은 게임별로 저장되며 실행 시 자동으로 적용됩니다. 그 외에는 Armada 전원 프로필이 적용됩니다.",
         own_label: "개별 설정", own_on: "이 게임에 저장됨. 실행 시 자동으로 적용됩니다.", own_off: "꺼짐: Armada 전원 프로필이 적용됩니다.",
-        auto_label: "자동", fps_label: "목표 FPS: {0}", fps_none: "목표 FPS: 없음",
-        fps_desc_on: "이 목표를 유지하는 가장 낮은 클럭까지 내립니다.", fps_desc_off: "목표 없음: GPU는 사용률만 따릅니다.",
+        auto_label: "자동", fps_label: "목표 FPS: {0}", fps_none: "FPS: 목표 없음",
+        fps_desc_on: "이 목표를 유지하는 가장 낮은 클럭까지 내립니다.", fps_desc_off: "목표 없음: 제한이 없으며 자동 GPU는 사용률만 따릅니다.",
         lock_label: "FPS 제한 방식",
         mh_method_label: "MangoHud 제한 유형", mhm_early: "Early: 각 프레임을 표시하기 전에 대기. 프레임 간격이 가장 고르고(가장 부드러움) 입력 지연이 약간 늘어납니다. 권장.", mhm_late: "Late: 각 프레임을 표시한 후에 대기. 입력 지연이 가장 적지만 프레임 간격이 조금 덜 고를 수 있습니다(MangoHud 기본값).",
         status_fps: "{0} FPS  ·  목표 {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  사용률 {1}%", applying: "적용 중…",
@@ -273,9 +442,30 @@ const STRINGS = {
         note_userspace: "Steam 수동 GPU 클럭이 켜져 있습니다. 여기의 GPU 한도는 꺼져 있을 때만 적용됩니다.",
         learned: "학습됨: CPU {0} MHz. 다음 세션은 여기서 시작합니다.", forget: "학습 다시 시작",
         limits_auto: "자동 한도", limits: "한도", error: "오류: {0}", mh_read_err: "게임 실행 옵션을 읽을 수 없습니다",
+        fps_desc_fixed: "아래 제한이 이 값을 유지합니다. 클럭 고정에서도 적용됩니다.",
+        st_idle: "대기 중(로딩 또는 메뉴)",
+        cores_title: "CPU 코어",
+        cores_help: "코어를 누르면 이 게임에서 끄거나 켭니다. 코어를 줄이면 훨씬 잘 도는 게임도 있지만 대부분은 차이가 작습니다. 코어 0은 시스템용으로 계속 켜져 있으며, 끄면 게임만 사용하지 않습니다.",
+        cores_all: "전체", cores_only_big: "큰 코어만", cores_few: "큰 코어 + 2",
+        cores_fast: "코어 {0} 꺼짐: 측정 결과 {1} → {2} FPS.",
+        cores_auto: "코어 자동으로 끄기",
+        cores_auto_desc: "게임마다 한 번 시험하고, 목표에 못 미치는 게임에서 FPS가 오르거나 같은 FPS에서 전력이 줄어든다고 측정될 때만 꺼 둡니다.",
+        cores_test: "코어 {0} 없이 측정 중…",
+        cores_kept: "코어 {0} 꺼짐: 측정 결과 {1} W 감소.",
+        cores_no: "측정 결과: 이 게임은 코어를 줄여도 이득이 없습니다.",
+        status_use: "게임이 {1}개 중 {0}개 코어 사용",
+        up_button: "{0}(으)로 업데이트",
+        up_busy: "다운로드 및 확인 중…",
+        up_confirm: "Steam 기본 화면(게임 뒤)에 있는 Decky 창에서 확인하세요.",
+        up_new: "Aparejo {0} 사용 가능",
+        up_check: "업데이트 확인",
+        up_latest: "최신 버전입니다.",
+        up_auto: "자동으로 업데이트 확인",
+        up_err: "업데이트를 확인할 수 없습니다. Wi-Fi가 켜져 있나요?",
+        up_err_sum: "다운로드한 파일이 검증을 통과하지 못했습니다. 아무것도 설치하지 않았습니다.",
     },
     zh: {
-        mode_off: "固定", lim_gamescope: "Steam", lim_off: "游戏",
+        mode_off: "固定", lim_gamescope: "Steam", lim_off: "不限制",
         modetxt_off: "固定频率：使用下方的限制。",
         modetxt_gpu: "GPU 寻找足以运行游戏的最低频率。CPU 保持下方的限制。",
         modetxt_cpu: "CPU 寻找能维持目标的最低频率。GPU 保持下方的限制。",
@@ -283,13 +473,13 @@ const STRINGS = {
         st_base: "测量中", st_gpu: "调整 GPU", st_down: "寻找最低频率", st_hold: "稳定", st_recover: "恢复中",
         limtxt_gamescope: "Steam 帧率限制（gamescope）。立即生效，游戏关闭后恢复原状。",
         limtxt_mangohud: "游戏内隐藏的 MangoHud。可即时开关（仅在创建配置后的首次启动需要重启游戏）。",
-        limtxt_off: "由游戏自身限制 FPS：在游戏的图形设置中调整。",
+        limtxt_off: "此处不做限制：游戏自由运行，或使用其自身设置的上限。",
         core_small: "小核", core_mid: "中核", core_big: "大核", cluster: "集群 {0}", game_n: "游戏 {0}",
         loading: "加载中…", nogame_title: "没有正在运行的游戏",
         nogame_text: "打开一个游戏后再回到这里。设置按游戏保存，启动时自动生效；其余时间使用 Armada 的电源配置。",
         own_label: "独立设置", own_on: "已为此游戏保存；启动时自动生效。", own_off: "关闭：使用 Armada 的电源配置。",
-        auto_label: "自动", fps_label: "目标 FPS：{0}", fps_none: "目标 FPS：无",
-        fps_desc_on: "频率会降到能维持此目标的最低值。", fps_desc_off: "无目标：GPU 只根据占用率调整。",
+        auto_label: "自动", fps_label: "目标 FPS：{0}", fps_none: "FPS：无目标",
+        fps_desc_on: "频率会降到能维持此目标的最低值。", fps_desc_off: "无目标：不做限制，自动 GPU 只根据占用率调整。",
         lock_label: "FPS 限制方式",
         mh_method_label: "MangoHud 限制类型", mhm_early: "Early：在显示每一帧之前等待。帧间隔最均匀（画面最流畅），输入延迟略高。推荐。", mhm_late: "Late：在显示每一帧之后等待。输入延迟最低，但帧间隔可能略不均匀（MangoHud 默认）。",
         status_fps: "{0} FPS  ·  目标 {1}  ·  {2}", status_cpu: "CPU {0} MHz", status_gpu: "GPU {0} MHz  ·  占用 {1}%", applying: "正在应用…",
@@ -301,6 +491,27 @@ const STRINGS = {
         note_userspace: "Steam 的手动 GPU 频率已开启；此处的 GPU 限制仅在其关闭时有效。",
         learned: "已学习：CPU {0} MHz。下次从这里开始。", forget: "重新学习",
         limits_auto: "自动范围", limits: "限制", error: "错误：{0}", mh_read_err: "无法读取游戏的启动选项",
+        fps_desc_fixed: "下方的限制会让游戏保持此帧率，固定频率时也有效。",
+        st_idle: "等待中（加载或菜单）",
+        cores_title: "CPU 核心",
+        cores_help: "按下某个核心即可为此游戏关闭或开启它。有些游戏在核心较少时运行得好得多，大多数则变化不大。核心 0 会为系统保持开启：关闭它只是不让游戏使用。",
+        cores_all: "全部", cores_only_big: "仅大核", cores_few: "大核 + 2 小核",
+        cores_fast: "核心 {0} 已关闭：实测 {1} → {2} FPS。",
+        cores_auto: "自动关闭核心",
+        cores_auto_desc: "每个游戏只测试一次，仅当测得帧数更高（未达目标的游戏）或同帧数下更省电时才保持关闭。",
+        cores_test: "正在测量关闭核心 {0} 的效果…",
+        cores_kept: "核心 {0} 已关闭：实测减少 {1} W。",
+        cores_no: "实测：此游戏减少核心没有收益。",
+        status_use: "游戏使用 {1} 个核心中的 {0} 个",
+        up_button: "更新到 {0}",
+        up_busy: "正在下载并校验…",
+        up_confirm: "请在 Steam 主界面(游戏后面)的 Decky 窗口中确认。",
+        up_new: "Aparejo {0} 可用",
+        up_check: "检查更新",
+        up_latest: "已是最新版本。",
+        up_auto: "自动检查更新",
+        up_err: "无法检查更新。Wi-Fi 是否已开启？",
+        up_err_sum: "下载的文件未通过校验；未安装任何内容。",
     },
 };
 // Steam's language names -> ours
@@ -412,6 +623,7 @@ let limitSaved = null;
 async function limitTick() {
     let s;
     try { s = await call("get_state"); } catch (e) { return; }
+    updateToast(s.update);
     const lim = s.limiter || {};
     const want = (lim.kind === "gamescope" || lim.kind === "mangohud-pending") && lim.fps ? lim.fps : 0;
     // profiles made before 0.2.6 have no layer in their launch options yet: add it once (from the next launch)
@@ -530,6 +742,102 @@ function ChoiceSlider({ label, description, options, value, onChange }) {
     }) });
 }
 
+// ---- CPU cores: one tile per core, filled by how busy it is; press to turn it off or on for this game ----
+const CORE_COLORS = ["#58b7a4", "#6aa6f0", "#b08cf0"];
+function Chip({ text, on, onPick }) {
+    const [focus, setFocus] = useState(false);
+    return h(DFL.Focusable, { onActivate: onPick, onClick: onPick, onGamepadFocus: () => setFocus(true), onGamepadBlur: () => setFocus(false), noFocusRing: true,
+        style: { flex: "1 1 0", minWidth: 0, height: "30px", padding: "0 4px", borderRadius: "15px", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center",
+            fontSize: "11px", textAlign: "center", lineHeight: "12px", color: on ? "#10151a" : "#dfe3e6", background: on ? "#dfe3e6" : "rgba(255,255,255,0.09)", border: focus ? "2px solid #fff" : "2px solid transparent" }, children: text });
+}
+function CoreTile({ core, color, off, auto, onToggle }) {
+    const [focus, setFocus] = useState(false);
+    const busy = off || auto ? 0 : Math.round((core.busy || 0) * 100);
+    const dark = off || auto;
+    return h(DFL.Focusable, {
+        onActivate: onToggle, onClick: onToggle,
+        onGamepadFocus: () => setFocus(true), onGamepadBlur: () => setFocus(false), noFocusRing: true,
+        style: { position: "relative", flex: "1 1 0", minWidth: 0, height: "46px", borderRadius: "7px", overflow: "hidden", boxSizing: "border-box",
+            background: dark ? "rgba(255,255,255,0.03)" : "rgba(255,255,255,0.09)",
+            border: focus ? "2px solid #fff" : dark ? `1px dashed ${auto ? "#e8b44a" : "rgba(255,255,255,0.28)"}` : "1px solid rgba(255,255,255,0.10)",
+            transition: "background 150ms" },
+        children: [
+            h("div", { style: { position: "absolute", left: 0, right: 0, bottom: 0, height: `${busy}%`, background: color, opacity: 0.55, transition: "height 600ms" } }, "fill"),
+            h("div", { style: { position: "relative", height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", lineHeight: "15px" }, children: [
+                h("div", { style: { fontSize: "15px", fontWeight: 700, color: dark ? "#6d757d" : "#fff" }, children: String(core.id) }, "n"),
+                h("div", { style: { fontSize: "10px", color: dark ? (auto ? "#e8b44a" : "#6d757d") : "#dfe3e6" }, children: dark ? (auto ? "auto" : "off") : `${busy}%` }, "u"),
+            ] }, "txt"),
+        ],
+    });
+}
+function CoreGrid({ policies, cores, off, auto, onChange }) {
+    const present = cores.map((c) => c.id);
+    const toggle = (id) => {
+        const next = off.includes(id) ? off.filter((c) => c !== id) : [...off, id].sort((a, b) => a - b);
+        if (present.length - next.length >= 2) onChange(next);
+    };
+    // the sets worth trying: everything, the big cores alone, the big ones and two small ones
+    const ids = (p) => String(p.cpus || "").split(/\s+/).filter(Boolean).map(Number).filter((c) => present.includes(c));
+    const big = policies.length > 1 ? ids(policies[policies.length - 1]) : [];
+    const rest = present.filter((c) => !big.includes(c));
+    const sets = big.length >= 2 && rest.length > 2 ? [["cores_all", []], ["cores_few", rest.slice(2)], ["cores_only_big", rest]] : [];
+    const chips = sets.length ? h(DFL.Focusable, { "flow-children": "row", style: { display: "flex", gap: "5px" }, children: sets.map(([k, set]) =>
+        h(Chip, { text: t(k), on: set.join() === off.join(), onPick: () => onChange(set) }, k)) }, "chips") : null;
+    return h(Row, { children: h("div", { style: { display: "flex", flexDirection: "column", gap: "8px", padding: "2px 0 6px" }, children: [chips, ...policies.map((p, i) => {
+        const ids = String(p.cpus || "").split(/\s+/).filter(Boolean).map(Number).filter((c) => present.includes(c));
+        const on = ids.filter((c) => !off.includes(c) && !auto.includes(c)).length;
+        return h("div", { children: [
+            h("div", { style: { display: "flex", justifyContent: "space-between", fontSize: "12px", color: "#9aa3ad", marginBottom: "4px" }, children: [
+                h("span", { children: clusterLabel(policies, i) }, "l"), h("span", { children: `${on}/${ids.length}` }, "c")] }, "head"),
+            h(DFL.Focusable, { "flow-children": "row", style: { display: "flex", gap: "5px" }, children: ids.map((id) => h(CoreTile, {
+                core: cores.find((c) => c.id === id), color: CORE_COLORS[i % CORE_COLORS.length], off: off.includes(id),
+                auto: !off.includes(id) && auto.includes(id), onToggle: () => toggle(id),
+            }, id)) }, "tiles"),
+        ] }, p.id);
+    })] }) });
+}
+
+// ---- updates: the backend looks at the project's releases once a day; installing goes through Decky's own dialog ----
+function Updates({ update, full, onState }) {
+    const [busy, setBusy] = useState(false);
+    const [msg, setMsg] = useState("");
+    if (!update) return null;
+    const errText = (e) => t(e === "checksum" || e === "bad_zip" ? "up_err_sum" : "up_err");
+    const install = async () => {
+        if (busy) return;
+        setBusy(true); setMsg(t("up_busy"));
+        try {
+            const r = await call("update_prepare");
+            if (r.error) setMsg(errText(r.error));
+            else {
+                // 2 = update, in Decky's PluginInstallType
+                await window.DeckyBackend.call("utilities/install_plugin", r.ok.url, r.ok.name, r.ok.version, r.ok.hash, 2);
+                setMsg(t("up_confirm"));
+            }
+        } catch (e) { setMsg(t("error", String(e))); }
+        setBusy(false);
+    };
+    const check = async () => {
+        if (busy) return;
+        setBusy(true); setMsg("…");
+        try { const u = await call("update_check"); onState(u); setMsg(u.error ? errText(u.error) : u.available ? "" : t("up_latest")); }
+        catch (e) { setMsg(t("error", String(e))); }
+        setBusy(false);
+    };
+    const rows = [];
+    if (update.available) rows.push(h(Row, { children: h(DFL.ButtonItem, { layout: "below", description: msg || t("up_new", update.latest), disabled: busy, onClick: install, children: t("up_button", update.latest) }) }, "go"));
+    else if (full) rows.push(h(Row, { children: h(DFL.ButtonItem, { layout: "below", description: msg || undefined, disabled: busy, onClick: check, children: t("up_check") }) }, "check"));
+    if (full) rows.push(h(Row, { children: h(DFL.ToggleField, { label: t("up_auto"), checked: update.auto, onChange: (on) => call("update_auto", on).then(onState).catch(() => { }) }) }, "auto"));
+    return rows.length ? h(DFL.PanelSection, { title: full ? `Aparejo ${update.installed}` : undefined, children: rows }) : null;
+}
+function updateToast(update) {
+    try {
+        if (!update || !update.available || !toaster || localStorage.getItem("aparejo-told") === update.latest) return;
+        localStorage.setItem("aparejo-told", update.latest);
+        toaster.toast({ title: "Aparejo", body: t("up_new", update.latest) });
+    } catch (e) { }
+}
+
 function FreqSlider({ label, freqs, value, onChange, toMhz }) {
     const idx = nearestIndex(freqs, value);
     return h(Row, { children: h(DFL.SliderField, {
@@ -569,11 +877,14 @@ function Content() {
 
     if (!state) return h(DFL.PanelSection, { children: h(Row, { children: h(Note, { children: error || t("loading") }) }) });
 
+    const onUpdate = (u) => setState((s) => ({ ...s, update: u }));
+    const upTop = state.update?.available ? h(Updates, { update: state.update, onState: onUpdate }, "uptop") : null;
+    const upEnd = h(Updates, { update: { ...state.update, available: false }, full: true, onState: onUpdate }, "upend");
     const game = runningGame(state);
     if (!game) {
-        return h(DFL.PanelSection, { title: t("nogame_title"), children: h(Row, { children: h(Note, {
+        return hs(SP_JSX.Fragment, { children: [upTop, h(DFL.PanelSection, { title: t("nogame_title"), children: h(Row, { children: h(Note, {
             children: t("nogame_text"),
-        }) }) });
+        }) }) }, "nogame"), upEnd] });
     }
 
     const saved = state.games[game.appid];
@@ -611,7 +922,7 @@ function Content() {
             else if (saved) queueSave({ ...saved, enabled: false });
         },
     }) }, "toggle")];
-    const sections = [];
+    const sections = [upTop];
 
     if (enabled) {
         const mode = modeOf(cfg);
@@ -620,6 +931,30 @@ function Content() {
         const target = cfg.fps_target || 0;
         const lim = limiterOf(cfg);
 
+        // FPS and its lock: their own, whatever is automatic. 0 = none (the automatic CPU needs one)
+        const minFps = cpuAuto ? 10 : 0;
+        main.push(h(Row, { children: h(DFL.SliderField, {
+            label: target ? t("fps_label", target) : t("fps_none"),
+            description: !target ? t("fps_desc_off") : mode === "off" ? (lim === "off" ? undefined : t("fps_desc_fixed")) : t("fps_desc_on"),
+            value: Math.max(target, minFps), min: minFps, max: 200, step: 1, showValue: false,
+            notchCount: 5, notchLabels: [0, 50, 100, 150, 200].map((n, i) => ({ notchIndex: i, label: String(n), value: n })),
+            notchTicksVisible: true, childrenContainerWidth: "max",
+            onChange: (n) => { const v = Math.round(n); if (v !== target) save({ fps_target: v >= 10 ? v : undefined }); },
+        }) }, "fps"));
+        if (target) {
+            main.push(h(ChoiceSlider, {
+                label: t("lock_label"), description: t("limtxt_" + lim), options: limiterOptions(), value: lim,
+                onChange: (l) => save({ limiter: l }),
+            }, "limiter"));
+            if (lim === "mangohud") {
+                const mhm = mhMethodOf(cfg);
+                main.push(h(ChoiceSlider, {
+                    label: t("mh_method_label"), description: t("mhm_" + mhm), options: mhMethodOptions(), value: mhm,
+                    onChange: (m) => save({ mh_method: m }),
+                }, "mh_method"));
+            }
+        }
+
         main.push(h(ChoiceSlider, {
             label: t("auto_label"), description: t("modetxt_" + mode), options: modeOptions(), value: mode,
             onChange: (m) => {
@@ -627,32 +962,6 @@ function Content() {
                 save({ mode: m, gpu_auto: undefined, fps_target: needsTarget && !target ? 30 : (target || undefined) });
             },
         }, "mode"));
-
-        if (mode !== "off") {
-            // 0-200; 0 = no target (only for the GPU alone: the CPU needs one)
-            const minFps = cpuAuto ? 10 : 0;
-            main.push(h(Row, { children: h(DFL.SliderField, {
-                label: target ? t("fps_label", target) : t("fps_none"),
-                description: target ? t("fps_desc_on") : t("fps_desc_off"),
-                value: Math.max(target, minFps), min: minFps, max: 200, step: 1, showValue: false,
-                notchCount: 5, notchLabels: [0, 50, 100, 150, 200].map((n, i) => ({ notchIndex: i, label: String(n), value: n })),
-                notchTicksVisible: true, childrenContainerWidth: "max",
-                onChange: (n) => { const v = Math.round(n); if (v !== target) save({ fps_target: v >= 10 ? v : undefined }); },
-            }) }, "fps"));
-            if (target) {
-                main.push(h(ChoiceSlider, {
-                    label: t("lock_label"), description: t("limtxt_" + lim), options: limiterOptions(), value: lim,
-                    onChange: (l) => save({ limiter: l }),
-                }, "limiter"));
-                if (lim === "mangohud") {
-                    const mhm = mhMethodOf(cfg);
-                    main.push(h(ChoiceSlider, {
-                        label: t("mh_method_label"), description: t("mhm_" + mhm), options: mhMethodOptions(), value: mhm,
-                        onChange: (m) => save({ mh_method: m }),
-                    }, "mh_method"));
-                }
-            }
-        }
 
         // live numbers
         const live = state.active === game.appid;
@@ -668,11 +977,12 @@ function Content() {
         if (gpuAuto && state.auto && state.auto.appid === game.appid) {
             lines.push(t("status_gpu", state.auto.mhz, Math.round(state.auto.busy * 100)));
         }
+        if (state.usage && live) lines.push(t("status_use", state.usage.cores, state.cores.filter((c) => c.on).length));
         if (!live) lines.splice(0, lines.length, t("applying"));
         if (lines.length) main.push(h(Status, { lines }, "status"));
 
         const notes = [];
-        if (mode !== "off" && target && state.fps_error) notes.push(t("note_fpserr", state.fps_error));
+        if (target && state.fps_error) notes.push(t("note_fpserr", state.fps_error));
         if (state.limiter && state.limiter.appid === game.appid && state.limiter.kind === "mangohud-pending") {
             notes.push(t("note_mh_pending"));
         }
@@ -685,6 +995,22 @@ function Content() {
         for (const [i, n] of notes.entries()) main.push(h(Row, { children: h(Note, { warn: true, children: n }) }, `note${i}`));
 
         sections.push(h(DFL.PanelSection, { title: game.name, children: main }, "game"));
+
+        // the cores of this game
+        if (state.cores && state.cores.length) {
+            const off = cfg.cores_off || [];
+            const ca = cpuAuto && cfg.cores_auto !== false && state.core_auto && state.core_auto.appid === game.appid ? state.core_auto : null;
+            const autoOff = ca ? state.cores.filter((c) => !c.on && ca.off.includes(c.id)).map((c) => c.id) : [];
+            const rows = [h(CoreGrid, { policies: state.policies, cores: state.cores, off, auto: autoOff, onChange: (next) => save({ cores_off: next }) }, "grid"),
+                h(Row, { children: h(Note, { children: t("cores_help") }) }, "help")];
+            if (cpuAuto) {
+                const list = ca ? ca.off.join(", ") : "";
+                const desc = !ca ? t("cores_auto_desc") : ca.state === "test" || ca.state === "speed" ? t("cores_test", list) : ca.state === "on" ? (ca.speed ? t("cores_fast", list, ...ca.speed) : t("cores_kept", list, ca.saves ?? "?"))
+                    : ca.state === "no" ? t("cores_no") : t("cores_auto_desc");
+                rows.push(h(Row, { children: h(DFL.ToggleField, { label: t("cores_auto"), description: desc, checked: cfg.cores_auto !== false, onChange: (on) => save({ cores_auto: on }) }) }, "auto"));
+            }
+            sections.push(h(DFL.PanelSection, { title: t("cores_title"), children: rows }, "cores"));
+        }
 
         // limits: fixed, or the ceilings / floor the automatic parts work within
         const lims = [];
@@ -710,7 +1036,7 @@ function Content() {
                 lims.push(h(Row, { children: h(Note, { warn: true, children: t("note_userspace") }) }, "gpunote"));
             }
         }
-        const learned = cfg.fps_learned && cfg.fps_learned.target === target ? cfg.fps_learned : null;
+        const learned = cfg.fps_learned && cfg.fps_learned.v === 3 && cfg.fps_learned.target === target ? cfg.fps_learned : null;
         if (cpuAuto && learned) {
             const cpuL = state.policies.map((p) => khzToMhz(learned.cpu?.[String(p.id)] || 0)).join(" / ");
             lims.push(h(Row, { children: h(DFL.ButtonItem, {
@@ -726,6 +1052,7 @@ function Content() {
         sections.push(h(DFL.PanelSection, { title: game.name, children: main }, "game"));
     }
 
+    sections.push(upEnd);
     if (error) sections.push(h(DFL.PanelSection, { children: h(Row, { children: h(Note, { warn: true, children: t("error", error) }) }) }, "err"));
     return hs(SP_JSX.Fragment, { children: sections });
 }
