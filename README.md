@@ -32,7 +32,11 @@ you play.
   can also decide by itself: a game that misses its target while the GPU waits is tried on fewer cores, and a game
   that holds it is checked for spare cores that only waste power. Cores stay off only when that is measured to help.
   The power check is made two or three times, ten minutes apart, and once more the next time the game is started; then
-  it is settled.
+  it is settled. The panel shows *Checking…* while a check is still due and *Done* once there is none
+  left.
+
+  <img src="docs/cores.png" alt="CPU cores in the Aparejo panel" width="380">
+
 - **Learning.** The clocks found are remembered per game, so the next session starts close to them.
 - **Updates.** Aparejo looks for a new release once a day (this can be turned off) and shows a button that installs
   it through Decky. The download is checked against the SHA-256 published by GitHub.
