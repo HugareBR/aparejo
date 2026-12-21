@@ -31,6 +31,8 @@ you play.
   the game is only kept away from it. Every core comes back when the game closes. In the automatic CPU modes Aparejo
   can also decide by itself: a game that misses its target while the GPU waits is tried on fewer cores, and a game
   that holds it is checked for spare cores that only waste power. Cores stay off only when that is measured to help.
+  The power check is made two or three times, ten minutes apart, and once more the next time the game is started; then
+  it is settled.
 - **Learning.** The clocks found are remembered per game, so the next session starts close to them.
 - **Updates.** Aparejo looks for a new release once a day (this can be turned off) and shows a button that installs
   it through Decky. The download is checked against the SHA-256 published by GitHub.
@@ -81,6 +83,8 @@ FPS lock (Yakuza, fixed clocks, 30 FPS): the game's own cap 9.71 W, MangoHud 9.5
   It goes up at once when load rises and down one step at a time; each step down is checked against the frames a few
   seconds later and undone, with a temporary floor, if the game got slower or hitched. A per-clock hitch counter and a
   guard against the driver's short fence-deadline boosts keep it from bouncing.
+  When the frame rate slips with the CPU already at its ceilings, the GPU gets a higher floor, let go again step by step
+  once the scene is over.
 - **CPU.** Small and big cores come down together, one step every few seconds, because lowering only one of the two
   saves next to nothing: the scheduler moves the main thread to whichever is faster. The frames are checked four
   times a second. The clocks then rest two steps above the lowest ones that held, so a heavier moment has room.

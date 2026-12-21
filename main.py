@@ -1165,6 +1165,9 @@ class CpuAuto:
     RETRY_S = 180.0  # every new try risks a slow frame
     RETRY_MAX_S = 1800.0
     ROOM = 2
+    FLOOR_S = 45.0        # the GPU floor is let go one clock at a time after this long without a slip
+    FLOOR_NEXT_S = 15.0   # and then one every this long
+    FLOOR_MAX_S = 720.0
     UNEVEN = 1.35   # a frame this much over the goal's time, on the way down, is the first sign
     FAR = 0.80      # and under which it goes to the ceilings
     LIGHT = 0.75    # GPU work under this share of what it was at the failure: another scene, forget it
@@ -1185,6 +1188,9 @@ class CpuAuto:
         self.idle_fault = False
         self.busy_with_cores = False
         self.gpu_floor = 0
+        self.floor_t = 0.0     # the last raise or release of the GPU floor
+        self.floor_low = -1e9  # the last release
+        self.floor_wait = self.FLOOR_S
         self.failed = {}  # rung -> [monotonic time it may be tried again, wait, GPU work then]
         self.spent = collections.Counter()  # rung -> seconds held with good frames, for what is learned
         self.saved_pos = None
@@ -1357,6 +1363,9 @@ class CpuAuto:
                 if gpu_can and up > 1 and now - self.changed > 3:
                     floor, self.gpu_floor = self.gpu_floor, gpu_auto.freqs[gpu_auto.idx + 1]
                     self.changed = now
+                    if now - self.floor_low < 30:
+                        self.floor_wait = min(self.floor_wait * 2, self.FLOOR_MAX_S)  # let go too early
+                    self.floor_t = now
                     if floor == self.gpu_floor:
                         return
                     decky.logger.info(f"cpu auto: at the ceilings, GPU floor -> {self.gpu_floor // 1000000} MHz")
@@ -1378,6 +1387,7 @@ class CpuAuto:
             self.state = "recover"
             return
         self.idle_fault = False
+        self.release_floor(now, gpu_auto)
         self.spent[self.pos] += dt
         self.learn(now)
         if self.back is not None and not self.busy_with_cores:
@@ -1433,6 +1443,16 @@ class CpuAuto:
         self.state = "down"
         self.move(below, now)
 
+    def release_floor(self, now, gpu_auto):
+        """One heavy moment used to keep the GPU up for the rest of the session (RoboCop 2026-12-21: 900 MHz, 55 % busy)."""
+        if not self.gpu_floor or gpu_auto is None or self.busy_with_cores or now - self.floor_t < self.floor_wait:
+            return
+        lower = [f for f in gpu_auto.freqs if f < self.gpu_floor]
+        self.gpu_floor = max(lower) if len(lower) > 1 else 0
+        self.floor_low, self.floor_t = now, now - self.floor_wait + self.FLOOR_NEXT_S
+        gpu_auto.fps_floor = self.gpu_floor
+        decky.logger.info(f"cpu auto: no slip, GPU floor -> {self.gpu_floor // 1000000} MHz")
+
     def at_top(self):
         return self.pos >= len(self.ladder) - 1
 
@@ -1477,8 +1497,11 @@ class CoreAuto:
     synthetic 30 FPS game: 8 -> 4 cores +0.2 W at a medium and at a heavy load, nothing gained at a light one). It pays
     for games whose spare threads spin while they wait. So once the clocks are settled, PAIRS times: cores on for
     SETTLE_S + MEASURE_S, off for as long, comparing the whole device's power. They stay off only if every condition
-    holds: less power by MIN_SAVE and by twice the noise, the same FPS and pacing, the same GPU work. The verdict is
-    saved with the learned clocks, so a game is measured once; a later slip turns the cores on again for good."""
+    holds: less power by MIN_SAVE and by twice the noise, the same FPS and pacing, the same GPU work.
+
+    One test sees one place of the game, so each gives a vote: another AGAIN_S later, a third if the two disagree,
+    and one more the next time the game is started. Then it is settled (a tie leaves the cores on) and saved with the
+    learned clocks. A slip with the cores off turns them on for good."""
     FIRST_S = 300.0      # no power test before: it judged Judgment's title menu (2026-12-21)
     WAIT_S = 20.0
     SETTLE_S = 3.0
@@ -1488,13 +1511,15 @@ class CoreAuto:
     MIN_KEEP = 4
     RETRY_S = 180.0
     TRIES = 5
-    SLOW_S = 10.0        # under the target for this long before the speed test
+    AGAIN_S = 600.0      # between two power tests
+    MAX_VOTES = 4
+    SLOW_S = 30.0        # under the target for this long before the speed test: longer than most loading screens
     SPEED_SETTLE_S = 2.0
     SPEED_S = 5.0
     SPEED_MIN = 1.06
     SPEED_AGAIN_S = 240.0
 
-    def __init__(self, cores, meter, fps_auto, base_off, policies, learned, on_result):
+    def __init__(self, cores, meter, fps_auto, base_off, policies, learned, on_result, run=0):
         self.cores = cores
         self.meter = meter
         self.fps = fps_auto
@@ -1517,12 +1542,58 @@ class CoreAuto:
         self.speed_tries = 0
         self.sets = []
         self.results = []      # speed test: [cores off, fps, p97]
+        self.run = run         # which start of the game this is
+        self.votes = []        # power tests: {"off", "saves", "run"}
+        self.slow_no = []      # the starts in which no core set was faster
+        self.veto = False      # it slipped with the cores off
+        self.quit = False      # no more power tests in this start
+        self.next_at = 0.0     # no power test before
         if isinstance(learned, dict):
-            self.speed = learned.get("speed")
-            off = [c for c in learned.get("off") or [] if isinstance(c, int)]
-            self.state = "on" if off else ("wait" if learned.get("power") is False else "no")
+            self.load(learned)
+        self.settle()
+
+    def load(self, learned):
+        off = [c for c in learned.get("off") or [] if isinstance(c, int)]
+        speed = learned.get("speed")
+        self.slow_no = [r for r in learned.get("slow_no") or [] if isinstance(r, int)]
+        self.veto = learned.get("veto") is True
+        self.votes = [{"off": [c for c in v.get("off") or [] if isinstance(c, int)], "saves": v.get("saves"),
+                       "run": v.get("run")} for v in learned.get("votes") or [] if isinstance(v, dict)]
+        if "votes" not in learned:  # saved before there were votes: one verdict, from another start
+            if speed is False:
+                self.slow_no, speed = [-1], None
+            if not speed and learned.get("power") is not False:
+                self.votes = [{"off": off, "saves": learned.get("saves"), "run": -1}]
+        self.speed = speed or (False if len(set(self.slow_no)) >= 2 else None)
+        if self.speed:
             self.off = set(off)
-            self.saved = learned.get("saves")
+
+    def more(self):
+        """Is another power test due, now or later?"""
+        if self.veto or self.quit or self.speed or len(self.votes) >= self.MAX_VOTES:
+            return False
+        runs = {v["run"] for v in self.votes}
+        if runs and self.run not in runs and len(runs) < 2:
+            return True
+        yes = sum(1 for v in self.votes if v["off"])
+        return max(yes, len(self.votes) - yes) < 2 and len(self.votes) < 3
+
+    def settle(self):
+        """State and cores off from what is known so far."""
+        if not self.speed:
+            yes = [v for v in self.votes if v["off"]]
+            self.off, self.saved = set(), None
+            if not self.veto and len(yes) * 2 > len(self.votes):
+                self.off = set.intersection(*(set(v["off"]) for v in yes))
+                if len(self.off) < 2:
+                    self.off = set()
+                else:
+                    self.saved = yes[-1]["saves"]
+        self.state = "on" if self.off else ("wait" if self.more() else "no")
+
+    def save(self):
+        self.on_result({"off": sorted(self.off), "saves": self.saved, "speed": self.speed, "votes": self.votes,
+                        "slow_no": self.slow_no, "veto": self.veto})
 
     def candidates(self):
         """The smallest cores above what the game's work needs, two at least."""
@@ -1536,20 +1607,30 @@ class CoreAuto:
         n = min(len(on) - keep, len(small) - 1)
         return sorted(small)[-n:] if n >= 2 else []
 
-    def finish(self, off, why, saved=None, keep=True):
-        self.off = set(off)
-        self.saved = saved
-        self.state = "on" if off else ("no" if keep else "wait")
-        self.t0 = time.monotonic() + (0 if keep else self.RETRY_S)
+    def done(self, why):
+        """A test ended: back to what is known."""
+        now = time.monotonic()
+        self.t0 = now
         self.fps.busy_with_cores = False
-        decky.logger.info(f"core auto: {why}")
-        if keep:
-            self.on_result({"off": sorted(off), "saves": saved, "speed": self.speed})
+        self.settle()
+        self.save()
+        later = f" (test {len(self.votes)}, more to come)" if self.votes and self.more() else ""
+        decky.logger.info(f"core auto: {why}{later}")
+
+    def vote(self, off, why, saved=None):
+        self.votes.append({"off": sorted(off), "saves": saved, "run": self.run})
+        self.tries = 0
+        self.next_at = time.monotonic() + self.AGAIN_S
+        self.done(why)
 
     def abort(self, why):
         self.tries += 1
-        self.finish((), why + (", giving up" if self.tries >= self.TRIES else ", again later"),
-                    keep=self.tries >= self.TRIES)
+        if self.tries >= self.TRIES:
+            self.quit = True  # counted as a no, or a restless game would be tested at every start
+            self.vote((), why + ", giving up")
+            return
+        self.next_at = time.monotonic() + self.RETRY_S
+        self.done(why + ", again later")
 
     def step(self, gpu_auto):
         """Once a second. Returns the cores that should be off now besides the ones turned off by hand."""
@@ -1564,32 +1645,35 @@ class CoreAuto:
                 self.start_speed(now)
                 return set()
             return self.off
-        if self.speed is None and self.state != "test" and self.is_slow(now, gpu_auto):
+        if self.speed is None and self.run not in self.slow_no and self.state != "test" and self.is_slow(now, gpu_auto):
             self.start_speed(now)
             return set()
+        if self.state == "test":
+            return self.test(now, steady, gpu_auto)
         if self.state == "on":
             fps = self.fps.ref.fps(4.0)
             if fps is not None and not self.fps.idle_fault and fps < self.fps.ref.goal() * self.fps.lost():
-                self.finish((), f"{fps:.1f} FPS with cores {sorted(self.off)} off: turned on again")
+                self.veto = True
+                text = f"{fps:.1f} FPS with cores {sorted(self.off)} off: turned on again"
+                self.done(text)
+                return self.off
+        if not self.more():
             return self.off
-        if self.state == "no":
-            return set()
-        if self.state == "wait":
-            if not steady or (gpu_auto is not None and gpu_auto.control and gpu_auto.stable_for() < 5):
-                self.t0 = max(self.t0, now)
-            elif now - self.t0 >= self.WAIT_S and now - self.born >= self.FIRST_S:
-                cand = self.candidates()
-                if cand is None or power_w() is None:
-                    self.t0 = now
-                elif not cand:
-                    self.finish((), f"the game uses {self.meter.used(8.0):.1f} cores, all are needed")
-                else:
-                    decky.logger.info(f"core auto: testing without cores {cand} ({self.meter.used(8.0):.1f} in use)")
-                    self.cand, self.state, self.phase = cand, "test", 0
-                    self.rounds, self.samples, self.t0 = [], [], now
-                    self.fps.busy_with_cores = True
-            return set()
-        return self.test(now, steady, gpu_auto)
+        if not steady or (gpu_auto is not None and gpu_auto.control and gpu_auto.stable_for() < 5):
+            self.t0 = max(self.t0, now)
+        elif now - self.t0 >= self.WAIT_S and now >= self.next_at and now - self.born >= self.FIRST_S:
+            cand = self.candidates()
+            if cand is None or power_w() is None:
+                self.t0 = now
+            elif not cand:
+                self.vote((), f"the game uses {self.meter.used(8.0):.1f} cores, all are needed")
+            else:
+                decky.logger.info(f"core auto: testing without cores {cand} ({self.meter.used(8.0):.1f} in use)")
+                self.cand, self.state, self.phase = cand, "test", 0
+                self.rounds, self.samples, self.t0 = [], [], now
+                self.fps.busy_with_cores = True
+                return set()
+        return self.off
 
     # ---- speed
     def is_slow(self, now, gpu_auto):
@@ -1634,9 +1718,9 @@ class CoreAuto:
         if now - self.t0 >= self.SPEED_SETTLE_S + self.SPEED_S:
             frames = self.fps.ref.probe.window(self.SPEED_S)
             if len(frames) < 10:
-                self.state = "wait"
-                self.abort("no frames during the speed test")
-                return set()
+                self.speed_at = now + self.SPEED_AGAIN_S
+                self.done("no frames during the speed test")
+                return self.off
             self.results.append((self.sets[self.phase],) + frame_stats(frames))
             self.phase, self.t0 = self.phase + 1, now
             if self.phase == len(self.sets):
@@ -1667,17 +1751,18 @@ class CoreAuto:
         if best:
             before = statistics.fmean(r[1] for r in self.results if not r[0])
             after = statistics.fmean(r[1] for r in self.results if r[0] == best)
-            self.speed = [round(before, 1), round(after, 1)]
-            self.finish(best, f"faster without {sorted(best)} (FPS {text})")
+            self.speed, self.off, self.saved = [round(before, 1), round(after, 1)], set(best), None
+            self.done(f"faster without {sorted(best)} (FPS {text})")
         else:
-            # this may have been a menu or a film at its own rate: a second time before it is settled
+            # this may have been a menu, a film or a loading screen: a second time in this start, and then in another
+            # start of the game, before it is settled
             self.speed_tries += 1
             self.speed_at = time.monotonic() + self.SPEED_AGAIN_S
-            self.finish((), f"no core set is faster (FPS {text})", keep=False)
-            self.t0 = time.monotonic()
+            self.speed = None
             if self.speed_tries >= 2 or self.rechecked:
-                self.speed = False
-                self.on_result({"off": [], "saves": None, "speed": False, "power": False})
+                self.slow_no.append(self.run)
+                self.speed = False if len(set(self.slow_no)) >= 2 else None
+            self.done(f"no core set is faster (FPS {text})")
         return self.off
 
     def test(self, now, steady, gpu_auto):
@@ -1693,7 +1778,7 @@ class CoreAuto:
         if el >= 1.5:
             stats = self.fps.ref.stats(min(el - 1.0, 3.0))
             if down and stats is not None and stats[0] < self.fps.ref.goal() * 0.95:
-                self.finish((), f"{stats[0]:.1f} FPS without cores {self.cand}: they are needed")
+                self.vote((), f"{stats[0]:.1f} FPS without cores {self.cand}: they are needed")
                 return self.off
         if el >= self.SETTLE_S + self.MEASURE_S:
             stats = self.fps.ref.stats(self.MEASURE_S)
@@ -1723,9 +1808,9 @@ class CoreAuto:
         pace_on, pace_off = statistics.median(r[2] for r in on), statistics.median(r[2] for r in off)
         text = f"cores {self.cand} off: {gain:+.2f} W saved of {watts:.2f} (noise {noise:.2f}), p97 {pace_on:.1f} -> {pace_off:.1f} ms"
         if gain > max(watts * self.MIN_SAVE, 2 * noise) and pace_off <= pace_on * 1.08 + 1:
-            self.finish(self.cand, text + ", kept", round(gain, 2))
+            self.vote(self.cand, text + ", kept", round(gain, 2))
         else:
-            self.finish((), text + ", not worth it")
+            self.vote((), text + ", not worth it")
 
 
 def clean_env():
@@ -2253,7 +2338,7 @@ class Plugin:
                 if chosen:
                     decky.logger.info(f"core auto: off, the game was started on cores {chosen} only")
                 self.core_auto = None if chosen else CoreAuto(self.cores, self.meter, self.fps, manual_off(cfg), policies,
-                                          (learned or {}).get("cores"), save_cores)
+                                          (learned or {}).get("cores"), save_cores, min(reapers, default=0))
             self.fps_appid = target
             decky.logger.info(f"FPS target {fps} ({mode}) on for {target}, ceilings {ceilings}, learned {learned}")
 
