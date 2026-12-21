@@ -2456,7 +2456,8 @@ class Plugin:
                 "appid": self.fps_appid, "state": core_auto.state, "off": sorted(core_auto.off or core_auto.cand
                                                                                  if core_auto.state in ("test", "speed")
                                                                                  else core_auto.off),
-                "saves": core_auto.saved, "speed": core_auto.speed or None},
+                "saves": core_auto.saved, "speed": core_auto.speed or None,
+                "done": core_auto.state not in ("test", "speed") and not core_auto.more()},
             "usage": None if used is None else {"cores": round(used, 1), "crit": round(crit or 0.0, 2)},
             "policies": [{k: p[k] for k in ("id", "cpus", "freqs", "max")} for p in policies],
             "gpu": None if not gpu else {k: gpu[k] for k in ("freqs", "max", "min", "governor")},
