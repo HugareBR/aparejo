@@ -516,7 +516,7 @@ const mhMethodOptions = () => [
     { data: "late", label: "Late" },
 ];
 const mhMethodOf = (cfg) => (cfg && MH_METHOD_IDS.includes(cfg.mh_method) ? cfg.mh_method : "early");
-const MH_RX = /MANGOHUD=1 MANGOHUD_CONFIGFILE=\S+ ?/g;
+const MH_RX = /MANGOHUD=1 MANGOHUD_CONFIGFILE=\S+\/mangohud\/\d+\.conf ?/g;
 
 // The game's launch options through Steam's own API (the way its Properties page reads them).
 function launchOptions(appid) {
@@ -535,13 +535,14 @@ function launchOptions(appid) {
     });
 }
 
-// Adds or removes the MangoHud limiter (its env vars) at the start of the game's launch options.
+// Adds or removes the MangoHud limiter (its env vars) at the start of the game's launch options. Where the system
+// runs launch.sh it only removes what older versions added.
 async function setMangohudLaunch(appid, on, mh) {
     const cur = await launchOptions(appid);
     if (cur === null) throw new Error(t("mh_read_err"));
     const rest = cur.replace(MH_RX, "").trim();
     let next = rest;
-    if (on) {
+    if (on && !mh.wrapper) {
         const prefix = `${mh.env}${mh.dir}/${appid}.conf `;
         next = prefix + (!rest ? "%command%" : (rest.includes("%command%") ? rest : `%command% ${rest}`));
     }

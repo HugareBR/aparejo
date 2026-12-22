@@ -1833,6 +1833,13 @@ def powerd_reload():
 LIMITERS = ("gamescope", "mangohud", "off")
 MANGOHUD_DIR = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "mangohud")
 MANGOHUD_ENV = "MANGOHUD=1 MANGOHUD_CONFIGFILE="
+FEATURES = "/usr/share/armada/plugin-features"
+WRAPPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "launch.sh")
+
+
+def runs_wrapper():
+    """Whether the system runs the wrapper in plugin.json for every game: launch options are then left alone."""
+    return "launch.wrapper" in read(FEATURES).split()
 
 
 def limiter_of(cfg):
@@ -1861,9 +1868,10 @@ def mangohud_method(cfg):
 
 
 def write_mangohud_conf(appid, fps, method="early"):
-    """The MangoHud layer is loaded in every game that has a profile (MANGOHUD=1 in its launch options, added by
-    the panel), draws nothing (Steam's overlay is mangoapp) and only limits the FPS. It re-reads this file when it
-    changes, so the lock goes on, off or to a new value with the game running; 0 = no limit."""
+    """The MangoHud layer is loaded in every game that has a profile (by launch.sh, or by MANGOHUD=1 in its launch
+    options where the system does not run launch.sh), draws nothing (Steam's overlay is mangoapp) and only limits
+    the FPS. It re-reads this file when it changes, so the lock goes on, off or to a new value with the game
+    running; 0 = no limit."""
     text = f"no_display\nfps_limit={int(fps)}\nfps_limit_method={method}\n"
     path = mangohud_conf(appid)
     if read(path) == text.strip():
@@ -2477,7 +2485,7 @@ class Plugin:
             "fps_error": self.fps_error,
             "update": self.updater.state(),
             "limiter": {"appid": self.active, "kind": self.limiter.kind, "fps": self.limiter.fps, "holds": self.limiter.holds(self.probe)},
-            "mangohud": {"env": MANGOHUD_ENV, "dir": MANGOHUD_DIR},
+            "mangohud": {"env": MANGOHUD_ENV, "dir": MANGOHUD_DIR, "wrapper": runs_wrapper()},
         }
 
     async def save_game(self, appid, cfg):
@@ -2591,6 +2599,10 @@ class Plugin:
                     write_mangohud_conf(appid, mangohud_fps(cfg), mangohud_method(cfg))
                 except OSError as exc:
                     decky.logger.warning(f"mangohud config: {exc}")
+        try:
+            os.chmod(WRAPPER, 0o755)  # a zip may not keep its mode, and only an executable one is run
+        except OSError as exc:
+            decky.logger.warning(f"launch.sh: {exc}")
         self.task = asyncio.get_event_loop().create_task(self.loop())
         self.auto_task = asyncio.get_event_loop().create_task(self.auto_loop())
         self.update_task = asyncio.get_event_loop().create_task(self.update_loop())

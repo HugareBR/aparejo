@@ -2,5 +2,6 @@
   "name": "Aparejo",
   "author": "HugareBR",
   "flags": ["root"],
-  "api_version": 1
+  "api_version": 1,
+  "armada": { "launch": { "wrapper": "launch.sh" } }
 }
