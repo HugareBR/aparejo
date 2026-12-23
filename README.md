@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" alt="Aparejo" width="560"></p>
 
-**Per-game power tuning for the AYN Odin 3 (Armada OS), as a [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin.**
+**Per-game power tuning for handhelds running Armada OS, as a [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin.**
 
 While you play, Aparejo works out the lowest CPU and GPU clocks that still hold the frame rate you want, many times a
 second. You get the same FPS with less power, less heat and a longer battery, without touching a slider every time
@@ -44,13 +44,15 @@ you play.
 
 ## Measured results
 
+All measurements were made on an AYN Odin 3. How much is saved depends on the device and the game.
+
 ### 0.4.0 against 0.3.1: steadier frames
 
 ![Late frames per minute and frame times, 0.3.1 against 0.4.0](docs/consistency.png)
 
-Both versions took turns in the same session of each game (AYN Odin 3, 2026-12-23): about 5 minutes each in Lies of P
-with the camera turning, 2 in Far Cry 2, and 8 in Judgment, in the streets and in fights. The first seconds after each
-switch are left out. A late frame took over 20 % longer than the target frame time.
+Both versions took turns in the same session of each game (2026-12-23): about 5 minutes each in Lies of P with the
+camera turning, 2 in Far Cry 2, and 8 in Judgment, in the streets and in fights. The first seconds after each switch
+are left out. A late frame took over 20 % longer than the target frame time.
 
 | Game | Late frames per minute | 99th-percentile frame time | Change from one frame to the next | Average FPS |
 |---|---|---|---|---|
@@ -68,7 +70,7 @@ to 1346 / 1088 MHz (small / big cores) and from 998 to 440 MHz (GPU).
 ### Against no plugin
 
 Measured on 2026-11-18 with an earlier version: whole-device power (USB + battery), 30 FPS target, same scene and save
-in each comparison, AYN Odin 3.
+in each comparison.
 
 **Yakuza: Like a Dragon** – walking the same street, locked 30 FPS
 
@@ -132,8 +134,9 @@ FPS lock (Yakuza, fixed clocks, 30 FPS): the game's own cap 9.71 W, MangoHud 9.5
 
 ## Requirements
 
-- AYN Odin 3 with **Armada OS** in Steam game mode (gamescope). Other Snapdragon handhelds with the same
-  sysfs layout may work but are untested.
+- A handheld running **Armada OS**, in Steam game mode (gamescope). There is no list of supported models: Aparejo reads
+  the core groups, the clocks and the GPU from the device itself, and only uses clocks the system already offers (no
+  overclocking).
 - Decky Loader 3.x. The plugin runs with root (`"flags": ["root"]`) to read frame times and set clocks.
 
 ## Install
@@ -172,7 +175,7 @@ at Armada's defaults: when a game falls behind, the clocks go up to them.
 - In calm scenes 0.4.0 can draw a little more than 0.3.1, because the clocks stay higher while late frames keep coming.
 - Fewer cores do not always use less power: the ones left have to work faster. On the games measured the difference
   was small.
-- Tested on one device (AYN Odin 3, Armada OS). Reports from other setups are welcome.
+- Developed and tested on an AYN Odin 3. Reports from other Armada devices are welcome.
 
 ## License
 
