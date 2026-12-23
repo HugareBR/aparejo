@@ -110,13 +110,13 @@ FPS lock (Yakuza, fixed clocks, 30 FPS): the game's own cap 9.71 W, MangoHud 9.5
 ## Install
 
 1. In Decky's settings, turn on *Developer mode*.
-2. In *Developer*, use *Install plugin from URL* with the link of `Aparejo-v0.3.0.zip` from the
+2. In *Developer*, use *Install plugin from URL* with the link of `Aparejo-v0.3.1.zip` from the
    [latest release](../../releases/latest).
 
 Or by hand, from a terminal on the device:
 
 ```bash
-unzip Aparejo-v0.3.0.zip -d /tmp/aparejo
+unzip Aparejo-v0.3.1.zip -d /tmp/aparejo
 sudo cp -r /tmp/aparejo/Aparejo ~/homebrew/plugins/
 sudo systemctl restart plugin_loader
 ```
