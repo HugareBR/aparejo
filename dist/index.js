@@ -49,6 +49,7 @@ const STRINGS = {
         ceil_suffix: " · ceiling", gpu_ceil: "GPU · ceiling", gpu_max: "GPU maximum", gpu_floor: "GPU · floor", gpu_min: "GPU minimum",
         note_userspace: "Steam's manual GPU clock is on; the GPU limits here only apply with it off.",
         learned: "Learned: CPU {0} MHz. The next session starts from there.", forget: "Restart learning",
+        usually: "Usually enough: CPU {0} MHz. The clocks are worked out again all the time.",
         limits_auto: "Automatic limits", limits: "Limits", error: "Error: {0}", mh_read_err: "could not read the game's launch options",
         fps_desc_fixed: "The lock below holds the game at this rate, also with fixed clocks.",
         st_idle: "waiting (loading or menu)",
@@ -94,6 +95,7 @@ const STRINGS = {
         ceil_suffix: " · teto", gpu_ceil: "GPU · teto", gpu_max: "GPU máxima", gpu_floor: "GPU · piso", gpu_min: "GPU mínima",
         note_userspace: "O clock manual da GPU do Steam está ligado; os limites de GPU daqui só valem com ele desligado.",
         learned: "Aprendido: CPU {0} MHz. A próxima partida começa daí.", forget: "Recomeçar o aprendizado",
+        usually: "Costuma bastar: CPU {0} MHz. O clock é recalculado o tempo todo.",
         limits_auto: "Limites do automático", limits: "Limites", error: "Erro: {0}", mh_read_err: "não consegui ler as opções de inicialização do jogo",
         fps_desc_fixed: "A trava abaixo segura o jogo nesse valor, mesmo com clocks fixos.",
         st_idle: "aguardando (carregando ou menu)",
@@ -139,6 +141,7 @@ const STRINGS = {
         ceil_suffix: " · techo", gpu_ceil: "GPU · techo", gpu_max: "GPU máxima", gpu_floor: "GPU · piso", gpu_min: "GPU mínima",
         note_userspace: "El reloj manual de GPU de Steam está activado; los límites de GPU de aquí solo valen con él desactivado.",
         learned: "Aprendido: CPU {0} MHz. La próxima sesión empieza desde ahí.", forget: "Reiniciar el aprendizaje",
+        usually: "Suele bastar: CPU {0} MHz. La frecuencia se recalcula todo el tiempo.",
         limits_auto: "Límites del modo automático", limits: "Límites", error: "Error: {0}", mh_read_err: "no se pudieron leer las opciones de lanzamiento del juego",
         fps_desc_fixed: "El límite de abajo mantiene el juego a este ritmo, también con relojes fijos.",
         st_idle: "en espera (carga o menú)",
@@ -184,6 +187,7 @@ const STRINGS = {
         ceil_suffix: " · plafond", gpu_ceil: "GPU · plafond", gpu_max: "GPU maximum", gpu_floor: "GPU · plancher", gpu_min: "GPU minimum",
         note_userspace: "La fréquence GPU manuelle de Steam est activée ; les limites GPU d'ici ne s'appliquent que si elle est désactivée.",
         learned: "Appris : CPU {0} MHz. La prochaine session part de là.", forget: "Recommencer l'apprentissage",
+        usually: "Suffit d'habitude : CPU {0} MHz. La fréquence est recalculée en permanence.",
         limits_auto: "Limites du mode automatique", limits: "Limites", error: "Erreur : {0}", mh_read_err: "impossible de lire les options de lancement du jeu",
         fps_desc_fixed: "La limite ci-dessous tient le jeu à cette cadence, même à fréquences fixes.",
         st_idle: "en attente (chargement ou menu)",
@@ -229,6 +233,7 @@ const STRINGS = {
         ceil_suffix: " · Obergrenze", gpu_ceil: "GPU · Obergrenze", gpu_max: "GPU maximal", gpu_floor: "GPU · Untergrenze", gpu_min: "GPU minimal",
         note_userspace: "Steams manueller GPU-Takt ist an; die GPU-Grenzen hier gelten nur, wenn er aus ist.",
         learned: "Gelernt: CPU {0} MHz. Die nächste Sitzung beginnt dort.", forget: "Lernen neu starten",
+        usually: "Reicht meistens: CPU {0} MHz. Der Takt wird ständig neu berechnet.",
         limits_auto: "Grenzen der Automatik", limits: "Grenzen", error: "Fehler: {0}", mh_read_err: "Startoptionen des Spiels konnten nicht gelesen werden",
         fps_desc_fixed: "Die Begrenzung unten hält das Spiel bei diesem Wert, auch mit festen Takten.",
         st_idle: "wartet (Laden oder Menü)",
@@ -274,6 +279,7 @@ const STRINGS = {
         ceil_suffix: " · tetto", gpu_ceil: "GPU · tetto", gpu_max: "GPU massima", gpu_floor: "GPU · minimo", gpu_min: "GPU minima",
         note_userspace: "La frequenza GPU manuale di Steam è attiva; i limiti GPU qui valgono solo se è disattivata.",
         learned: "Appreso: CPU {0} MHz. La prossima sessione parte da qui.", forget: "Ricomincia l'apprendimento",
+        usually: "Di solito basta: CPU {0} MHz. La frequenza viene ricalcolata di continuo.",
         limits_auto: "Limiti dell'automatico", limits: "Limiti", error: "Errore: {0}", mh_read_err: "impossibile leggere le opzioni di avvio del gioco",
         fps_desc_fixed: "Il limite qui sotto tiene il gioco a questo valore, anche con frequenze fisse.",
         st_idle: "in attesa (caricamento o menu)",
@@ -319,6 +325,7 @@ const STRINGS = {
         ceil_suffix: " · потолок", gpu_ceil: "GPU · потолок", gpu_max: "GPU макс.", gpu_floor: "GPU · минимум", gpu_min: "GPU мин.",
         note_userspace: "Ручная частота GPU в Steam включена; ограничения GPU здесь действуют, только когда она выключена.",
         learned: "Выучено: CPU {0} МГц. Следующая сессия начнётся отсюда.", forget: "Начать обучение заново",
+        usually: "Обычно хватает: CPU {0} МГц. Частота постоянно пересчитывается.",
         limits_auto: "Пределы автоматики", limits: "Пределы", error: "Ошибка: {0}", mh_read_err: "не удалось прочитать параметры запуска игры",
         fps_desc_fixed: "Ограничитель ниже держит игру на этом значении, даже при фиксированных частотах.",
         st_idle: "ожидание (загрузка или меню)",
@@ -364,6 +371,7 @@ const STRINGS = {
         ceil_suffix: "・上限", gpu_ceil: "GPU・上限", gpu_max: "GPU 最大", gpu_floor: "GPU・下限", gpu_min: "GPU 最小",
         note_userspace: "Steam の手動 GPU クロックがオンです。ここでの GPU 制限はオフのときだけ有効です。",
         learned: "学習済み：CPU {0} MHz。次回はここから始まります。", forget: "学習をやり直す",
+        usually: "通常はこれで十分：CPU {0} MHz。クロックは常に計算し直されます。",
         limits_auto: "自動の範囲", limits: "上限・下限", error: "エラー：{0}", mh_read_err: "ゲームの起動オプションを読み取れませんでした",
         fps_desc_fixed: "下の制限がこの値を保ちます。クロック固定でも有効です。",
         st_idle: "待機中（読み込みまたはメニュー）",
@@ -409,6 +417,7 @@ const STRINGS = {
         ceil_suffix: " · 상한", gpu_ceil: "GPU · 상한", gpu_max: "GPU 최대", gpu_floor: "GPU · 하한", gpu_min: "GPU 최소",
         note_userspace: "Steam 수동 GPU 클럭이 켜져 있습니다. 여기의 GPU 한도는 꺼져 있을 때만 적용됩니다.",
         learned: "학습됨: CPU {0} MHz. 다음 세션은 여기서 시작합니다.", forget: "학습 다시 시작",
+        usually: "보통 이 정도면 충분: CPU {0} MHz. 클럭은 계속 다시 계산됩니다.",
         limits_auto: "자동 한도", limits: "한도", error: "오류: {0}", mh_read_err: "게임 실행 옵션을 읽을 수 없습니다",
         fps_desc_fixed: "아래 제한이 이 값을 유지합니다. 클럭 고정에서도 적용됩니다.",
         st_idle: "대기 중(로딩 또는 메뉴)",
@@ -454,6 +463,7 @@ const STRINGS = {
         ceil_suffix: " · 上限", gpu_ceil: "GPU · 上限", gpu_max: "GPU 最高", gpu_floor: "GPU · 下限", gpu_min: "GPU 最低",
         note_userspace: "Steam 的手动 GPU 频率已开启；此处的 GPU 限制仅在其关闭时有效。",
         learned: "已学习：CPU {0} MHz。下次从这里开始。", forget: "重新学习",
+        usually: "通常够用：CPU {0} MHz。频率会持续重新计算。",
         limits_auto: "自动范围", limits: "限制", error: "错误：{0}", mh_read_err: "无法读取游戏的启动选项",
         fps_desc_fixed: "下方的限制会让游戏保持此帧率，固定频率时也有效。",
         st_idle: "等待中（加载或菜单）",
@@ -995,7 +1005,7 @@ function Content() {
             const autoOff = ca ? state.cores.filter((c) => !c.on && ca.off.includes(c.id)).map((c) => c.id) : [];
             const rows = [h(CoreGrid, { policies: state.policies, cores: state.cores, off, auto: autoOff, onChange: (next) => save({ cores_off: next }) }, "grid"),
                 h(Row, { children: h(Note, { children: t("cores_help") }) }, "help")];
-            if (cpuAuto) {
+            if (cpuAuto && state.core_tests !== false) {
                 // while the tests of this start are due or running: checking; once none is left: done
                 const desc = !ca ? undefined : ca.done ? t("cores_done") : t("cores_checking");
                 rows.push(h(Row, { children: h(DFL.ToggleField, { label: t("cores_auto"), description: desc, checked: cfg.cores_auto !== false, onChange: (on) => save({ cores_auto: on }) }) }, "auto"));
@@ -1032,7 +1042,7 @@ function Content() {
             const cpuL = state.policies.map((p) => khzToMhz(learned.cpu?.[String(p.id)] || 0)).join(" / ");
             lims.push(h(Row, { children: h(DFL.ButtonItem, {
                 layout: "below",
-                description: t("learned", cpuL),
+                description: t(learned.margin === undefined ? "learned" : "usually", cpuL),
                 onClick: () => call("forget_learned", game.appid).then((s) => { lastJson.current = JSON.stringify(s); setState(s); setDraft(null); }).catch((e) => setError(String(e))),
                 children: t("forget"),
             }) }, "forget"));
