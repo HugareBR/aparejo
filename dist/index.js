@@ -551,36 +551,83 @@ async function setMangohudLaunch(appid, on, mh) {
 
 // Steam's own frame limit, as the quick access menu's Performance tab sets it on Armada: two client settings,
 // "Disable frame limit" (gamescope_disable_framelimit, must be off) and the app's target framerate
-// (gamescope_app_target_framerate). Found by what the settings module does (webpack ids change between Steam
-// builds). Measured 2026-11-18, Yakuza uncapped: gamescope's limiter came on (GAMESCOPE_LIMITER_FEEDBACK 1),
-// 9.4 -> 6.4 W. Writing GAMESCOPE_FPS_LIMIT, or the perf store's SetFPSLimit, did nothing here.
-let steamSettingsMod = null;
-function steamSettings() {
-    if (steamSettingsMod) return steamSettingsMod;
-    try {
-        let req = null;
-        window.webpackChunksteamui.push([[Symbol("aparejo")], {}, (r) => { req = r; }]);
-        for (const id of Object.keys(req.m)) {
-            const src = String(req.m[id]);
-            if (!src.includes("SteamClient.Settings.SetSetting(") || !src.includes("clientSettings")) continue;
-            const ex = req(id);
-            let set = null, store = null;
-            for (const k in ex) {
-                try {
-                    const v = ex[k];
-                    if (typeof v === "function" && String(v).includes("BinaryWriter")) set = v;
-                    else if (v && typeof v === "object" && v.clientSettings) store = v;
-                } catch (e) { }
-            }
-            if (set && store) { steamSettingsMod = { set, store }; return steamSettingsMod; }
+// (gamescope_app_target_framerate). Measured 2026-11-18, Yakuza uncapped: gamescope's limiter came on
+// (GAMESCOPE_LIMITER_FEEDBACK 1), 9.4 -> 6.4 W. Writing GAMESCOPE_FPS_LIMIT, or the perf store's SetFPSLimit, did
+// nothing here.
+const clientSetting = (name) => window.settingsStore?.GetClientSetting?.(name)?.[0];
+const setClientSetting = (name, value) => window.settingsStore.GetClientSetting(name)[1](value);
+
+// These settings belong to Steam's active performance profile: the global one, or the game's own when it has one.
+// Steam puts the other profile's values in them a moment after it reports the change.
+const PROFILE_SETTLE_MS = 2000;
+const steamProfile = { id: null, since: 0, reg: null };
+// active_profile_game_id (4) of CMsgSystemPerfState; a non-Steam game's is over 2^53, so it stays text
+function activeProfile(message) {
+    const bytes = typeof message === "string" ? Uint8Array.from(atob(message), (c) => c.charCodeAt(0)) : new Uint8Array(message);
+    let i = 0;
+    const varint = () => {
+        let value = 0n;
+        for (let shift = 0n; i < bytes.length; shift += 7n) {
+            const b = bytes[i++];
+            value |= BigInt(b & 127) << shift;
+            if (b < 128) break;
         }
-    } catch (e) { }
+        return value;
+    };
+    while (i < bytes.length) {
+        const tag = Number(varint());
+        const type = tag & 7;
+        if (type === 0) {
+            const value = varint();
+            if (tag >> 3 === 4) return String(value);
+        }
+        else if (type === 2) { const size = Number(varint()); i += size; }
+        else if (type === 1) i += 8;
+        else if (type === 5) i += 4;
+        else break;
+    }
     return null;
+}
+function watchSteamProfile() {
+    try {
+        steamProfile.reg?.unregister();
+        steamProfile.reg = SteamClient.System.Perf.RegisterForStateChanges((message) => {
+            const id = activeProfile(message);
+            if (id !== steamProfile.id) { steamProfile.id = id; steamProfile.since = Date.now(); }
+        });
+    } catch (e) { }
 }
 
 // While a game with an FPS target runs (gamescope limiter, or MangoHud not loaded yet), Steam's frame limit is set
-// to the target; what was there before is put back when the game ends or the profile changes.
-let limitSaved = null;
+// to the target; what was there before is put back when the game ends or the profile changes. It is kept per Steam
+// profile, and in storage: Steam can restart meanwhile, and a game's own profile can only be written while it is
+// active, so once the game closed its limit is put back the next time it runs without this lock.
+const LIMITS_KEY = "aparejo-steam-limits";
+function steamLimit(want) {
+    const id = steamProfile.id;
+    if (!id || Date.now() - steamProfile.since < PROFILE_SETTLE_MS) return;
+    const target = clientSetting("gamescope_app_target_framerate"), disable = clientSetting("gamescope_disable_framelimit");
+    if (typeof target !== "number" || typeof disable !== "boolean") return;
+    const all = JSON.parse(localStorage.getItem(LIMITS_KEY) || "{}");
+    const saved = all[id];
+    const store = () => localStorage.setItem(LIMITS_KEY, JSON.stringify(all));
+    if (want) {
+        if (saved?.set !== want) {
+            all[id] = { target, disable, ...saved, set: want };
+            store();
+        }
+        if (target !== want) setClientSetting("gamescope_app_target_framerate", want);
+        if (disable) setClientSetting("gamescope_disable_framelimit", false);
+    }
+    else if (saved) {
+        if (target === saved.set) {  // else the player changed it since
+            if (target !== saved.target) setClientSetting("gamescope_app_target_framerate", saved.target);
+            if (saved.disable && !disable) setClientSetting("gamescope_disable_framelimit", true);
+        }
+        delete all[id];
+        store();
+    }
+}
 async function limitTick() {
     let s;
     try { s = await call("get_state"); } catch (e) { return; }
@@ -592,25 +639,7 @@ async function limitTick() {
         layerAsked[s.active] = true;
         setMangohudLaunch(s.active, true, s.mangohud).catch(() => { layerAsked[s.active] = false; });
     }
-    const st = steamSettings();
-    if (!st) return;
-    const cs = st.store.clientSettings || {};
-    try {
-        if (want) {
-            if (!limitSaved) limitSaved = { disable: cs.gamescope_disable_framelimit, target: cs.gamescope_app_target_framerate };
-            if (cs.gamescope_disable_framelimit) st.set("gamescope_disable_framelimit", false);
-            if (cs.gamescope_app_target_framerate !== want) st.set("gamescope_app_target_framerate", want);
-        }
-        else if (limitSaved) {
-            restoreLimit(st);
-        }
-    } catch (e) { }
-}
-function restoreLimit(st) {
-    const cs = st.store.clientSettings || {};
-    if (typeof limitSaved.target === "number" && cs.gamescope_app_target_framerate !== limitSaved.target) st.set("gamescope_app_target_framerate", limitSaved.target);
-    if (typeof limitSaved.disable === "boolean" && cs.gamescope_disable_framelimit !== limitSaved.disable) st.set("gamescope_disable_framelimit", limitSaved.disable);
-    limitSaved = null;
+    try { steamLimit(want); } catch (e) { }
 }
 
 // Every game with a profile gets the (invisible, unlimited) MangoHud layer in its launch options, so MangoHud's
@@ -1022,6 +1051,7 @@ function Content() {
 let limitTimer = null;
 const index = () => {
     if (limitTimer) clearInterval(limitTimer);
+    watchSteamProfile();
     limitTimer = setInterval(limitTick, 3000);
     return plugin();
 };
@@ -1032,9 +1062,8 @@ const plugin = () => ({
     icon: hs("svg", { xmlns: "http://www.w3.org/2000/svg", width: "24", height: "24", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", children: [h("path", { d: "M13 2 3 14h9l-1 8 10-12h-9l1-8z" })] }),
     onDismount() {
         if (limitTimer) { clearInterval(limitTimer); limitTimer = null; }
-        const st = limitSaved ? steamSettings() : null;
-        try { if (st) restoreLimit(st); } catch (e) { }
-        limitSaved = null;
+        try { steamLimit(0); } catch (e) { }
+        try { steamProfile.reg?.unregister(); } catch (e) { }
     },
 });
 
