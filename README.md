@@ -135,7 +135,7 @@ at Armada's defaults: higher ceilings only make the search start higher.
 ## Known limitations
 
 - Steam's frame limiter does not hold some native ARM ports (for example The Last of Us port); use MangoHud there.
-- MangoHud is added to a game's launch options when its profile is made; it works from the next launch of that game.
+- MangoHud works from the next launch of a game after its profile is made.
 - Under Steam's limiter the frame-time spikes gamescope reports are not trusted, so stutter detection relies on FPS
   and the 97th percentile there.
 - Fewer cores do not always use less power: the ones left have to work faster. On the games measured the difference
