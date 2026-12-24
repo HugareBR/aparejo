@@ -29,14 +29,14 @@ const STRINGS = {
         modetxt_gpu: "The GPU looks for the lowest clock that keeps up with the game. The CPU stays at the limits below.",
         modetxt_cpu: "The CPU looks for the lowest clock that holds the target. The GPU stays at the limits below.",
         modetxt_both: "CPU and GPU look for the lowest clocks that hold the target. Saves the most.",
-        st_base: "measuring", st_gpu: "tuning the GPU", st_down: "looking for the lowest clock", st_hold: "stable", st_recover: "recovering",
-        limtxt_gamescope: "Steam's frame limiter (gamescope). Applies at once and goes back to normal when the game closes.",
+        st_base: "measuring", st_gpu: "tuning the GPU", st_down: "looking for the lowest clock", st_hold: "stable", st_recover: "recovering", st_limit: "at this device's limit",
+        limtxt_gamescope: "Steam's frame limiter (gamescope). Applies at once and goes back to normal when the game closes. It only holds rates that divide the screen's Hz evenly (60 Hz: 60, 30, 20, 15); for others use MangoHud.",
         limtxt_mangohud: "Invisible MangoHud inside the game. Turns on and off at once (only the first launch after the profile is made needs a restart of the game).",
         limtxt_off: "Nothing is limited from here: the game runs free, or at the limit set in its own options.",
         core_small: "Small cores", core_mid: "Mid cores", core_big: "Big cores", cluster: "Cluster {0}", game_n: "Game {0}",
         loading: "Loading…", nogame_title: "No game running",
         nogame_text: "Open a game and come back here. Settings are saved per game and come back on their own when it starts; outside them Armada's power profile applies.",
-        own_label: "Own settings", own_on: "Saved for this game; they come back on their own when it starts.", own_off: "Off: Armada's power profile applies.",
+        own_label: "Own settings", own_on: "Saved for this game; they come back on their own when it starts.", own_off: "Off: Armada's power profile applies.", own_new: "New game: nothing is changed until you pick something here.",
         auto_label: "Automatic", fps_label: "FPS target: {0}", fps_none: "FPS: no target",
         fps_desc_on: "Clocks go down to the lowest that holds this target.", fps_desc_off: "No target: nothing is locked, and the automatic GPU only follows how busy it is.",
         lock_label: "Lock FPS with",
@@ -55,7 +55,7 @@ const STRINGS = {
         st_idle: "waiting (loading or menu)",
         cores_title: "CPU cores",
         cores_help: "Press a core to turn it off or on for this game.",
-        cores_all: "All cores", cores_only_big: "Big cores only", cores_few: "Big + 2 small",
+        cores_all: "All cores", cores_only_big: "Big cores only", cores_only_small: "Small cores only", cores_few: "Big + 2 small",
         cores_auto: "Turn cores off automatically",
         cores_checking: "Checking…", cores_done: "Done",
         status_use: "The game uses {0} of {1} cores",
@@ -75,14 +75,14 @@ const STRINGS = {
         modetxt_gpu: "A GPU busca o menor clock que dá conta do jogo. A CPU fica nos limites abaixo.",
         modetxt_cpu: "A CPU busca o menor clock que segura a meta. A GPU fica nos limites abaixo.",
         modetxt_both: "CPU e GPU buscam o menor clock que segura a meta. É o que mais economiza.",
-        st_base: "medindo", st_gpu: "ajustando a GPU", st_down: "procurando o menor clock", st_hold: "estável", st_recover: "recuperando",
-        limtxt_gamescope: "Trava do Steam (gamescope). Vale na hora e volta ao normal quando o jogo fecha.",
+        st_base: "medindo", st_gpu: "ajustando a GPU", st_down: "procurando o menor clock", st_hold: "estável", st_recover: "recuperando", st_limit: "no limite do aparelho",
+        limtxt_gamescope: "Trava do Steam (gamescope). Vale na hora e volta ao normal quando o jogo fecha. Só segura valores que dividem os Hz da tela (60 Hz: 60, 30, 20, 15); para os outros, use o MangoHud.",
         limtxt_mangohud: "MangoHud invisível dentro do jogo. Liga e desliga na hora (só na primeira vez que o jogo tem perfil é preciso reabri-lo).",
         limtxt_off: "Nada é limitado por aqui: o jogo roda solto ou no limite das opções dele.",
         core_small: "Núcleos menores", core_mid: "Núcleos médios", core_big: "Núcleos maiores", cluster: "Cluster {0}", game_n: "Jogo {0}",
         loading: "Carregando…", nogame_title: "Nenhum jogo aberto",
         nogame_text: "Abra um jogo e volte aqui. Os ajustes ficam salvos para cada jogo e voltam sozinhos quando ele abrir; fora deles vale o perfil de energia do Armada.",
-        own_label: "Ajustes próprios", own_on: "Salvos para este jogo; voltam sozinhos quando ele abrir.", own_off: "Desligado: vale o perfil de energia do Armada.",
+        own_label: "Ajustes próprios", own_on: "Salvos para este jogo; voltam sozinhos quando ele abrir.", own_off: "Desligado: vale o perfil de energia do Armada.", own_new: "Jogo novo: nada muda até você mexer em algo aqui.",
         auto_label: "Automático", fps_label: "Meta de FPS: {0}", fps_none: "FPS: sem meta",
         fps_desc_on: "Os clocks descem até o menor que segura essa meta.", fps_desc_off: "Sem meta: nada é travado, e a GPU automática segue só o quanto está ocupada.",
         lock_label: "Travar FPS pelo",
@@ -101,7 +101,7 @@ const STRINGS = {
         st_idle: "aguardando (carregando ou menu)",
         cores_title: "Núcleos da CPU",
         cores_help: "Aperte um núcleo para desligar ou ligar neste jogo.",
-        cores_all: "Todos", cores_only_big: "Só os maiores", cores_few: "Maiores + 2",
+        cores_all: "Todos", cores_only_big: "Só os maiores", cores_only_small: "Só os menores", cores_few: "Maiores + 2",
         cores_auto: "Desligar núcleos sozinho",
         cores_checking: "Checando…", cores_done: "Concluído",
         status_use: "O jogo usa {0} de {1} núcleos",
@@ -121,14 +121,14 @@ const STRINGS = {
         modetxt_gpu: "La GPU busca el reloj más bajo que da abasto con el juego. La CPU queda en los límites de abajo.",
         modetxt_cpu: "La CPU busca el reloj más bajo que mantiene el objetivo. La GPU queda en los límites de abajo.",
         modetxt_both: "CPU y GPU buscan los relojes más bajos que mantienen el objetivo. Es lo que más ahorra.",
-        st_base: "midiendo", st_gpu: "ajustando la GPU", st_down: "buscando el reloj más bajo", st_hold: "estable", st_recover: "recuperando",
-        limtxt_gamescope: "Limitador de Steam (gamescope). Se aplica al instante y vuelve a la normalidad al cerrar el juego.",
+        st_base: "midiendo", st_gpu: "ajustando la GPU", st_down: "buscando el reloj más bajo", st_hold: "estable", st_recover: "recuperando", st_limit: "al límite del dispositivo",
+        limtxt_gamescope: "Limitador de Steam (gamescope). Se aplica al instante y vuelve a la normalidad al cerrar el juego. Solo mantiene valores que dividen los Hz de la pantalla (60 Hz: 60, 30, 20, 15); para los demás, usa MangoHud.",
         limtxt_mangohud: "MangoHud invisible dentro del juego. Se activa y desactiva al instante (solo el primer inicio tras crear el perfil requiere reiniciar el juego).",
         limtxt_off: "Aquí no se limita nada: el juego va libre o con el límite de sus propias opciones.",
         core_small: "Núcleos pequeños", core_mid: "Núcleos medios", core_big: "Núcleos grandes", cluster: "Clúster {0}", game_n: "Juego {0}",
         loading: "Cargando…", nogame_title: "Ningún juego abierto",
         nogame_text: "Abre un juego y vuelve aquí. Los ajustes se guardan por juego y vuelven solos cuando se inicia; fuera de ellos se aplica el perfil de energía de Armada.",
-        own_label: "Ajustes propios", own_on: "Guardados para este juego; vuelven solos cuando se inicia.", own_off: "Desactivado: se aplica el perfil de energía de Armada.",
+        own_label: "Ajustes propios", own_on: "Guardados para este juego; vuelven solos cuando se inicia.", own_off: "Desactivado: se aplica el perfil de energía de Armada.", own_new: "Juego nuevo: nada cambia hasta que elijas algo aquí.",
         auto_label: "Automático", fps_label: "Objetivo de FPS: {0}", fps_none: "FPS: sin objetivo",
         fps_desc_on: "Los relojes bajan hasta el mínimo que mantiene este objetivo.", fps_desc_off: "Sin objetivo: no se limita nada y la GPU automática solo sigue cuán ocupada está.",
         lock_label: "Limitar FPS con",
@@ -147,7 +147,7 @@ const STRINGS = {
         st_idle: "en espera (carga o menú)",
         cores_title: "Núcleos de la CPU",
         cores_help: "Pulsa un núcleo para apagarlo o encenderlo en este juego.",
-        cores_all: "Todos", cores_only_big: "Solo los grandes", cores_few: "Grandes + 2",
+        cores_all: "Todos", cores_only_big: "Solo los grandes", cores_only_small: "Solo los pequeños", cores_few: "Grandes + 2",
         cores_auto: "Apagar núcleos automáticamente",
         cores_checking: "Comprobando…", cores_done: "Completado",
         status_use: "El juego usa {0} de {1} núcleos",
@@ -167,14 +167,14 @@ const STRINGS = {
         modetxt_gpu: "Le GPU cherche la fréquence la plus basse qui suffit au jeu. Le CPU reste aux limites ci-dessous.",
         modetxt_cpu: "Le CPU cherche la fréquence la plus basse qui tient l'objectif. Le GPU reste aux limites ci-dessous.",
         modetxt_both: "CPU et GPU cherchent les fréquences les plus basses qui tiennent l'objectif. C'est le plus économe.",
-        st_base: "mesure", st_gpu: "réglage du GPU", st_down: "recherche de la fréquence la plus basse", st_hold: "stable", st_recover: "récupération",
-        limtxt_gamescope: "Limiteur de Steam (gamescope). S'applique tout de suite et revient à la normale à la fermeture du jeu.",
+        st_base: "mesure", st_gpu: "réglage du GPU", st_down: "recherche de la fréquence la plus basse", st_hold: "stable", st_recover: "récupération", st_limit: "à la limite de l'appareil",
+        limtxt_gamescope: "Limiteur de Steam (gamescope). S'applique tout de suite et revient à la normale à la fermeture du jeu. Il ne tient que les valeurs qui divisent les Hz de l'écran (60 Hz : 60, 30, 20, 15) ; pour les autres, utilisez MangoHud.",
         limtxt_mangohud: "MangoHud invisible dans le jeu. S'active et se désactive tout de suite (seul le premier lancement après la création du profil demande de relancer le jeu).",
         limtxt_off: "Rien n'est limité ici : le jeu tourne librement ou à la limite de ses propres options.",
         core_small: "Petits cœurs", core_mid: "Cœurs moyens", core_big: "Grands cœurs", cluster: "Groupe {0}", game_n: "Jeu {0}",
         loading: "Chargement…", nogame_title: "Aucun jeu lancé",
         nogame_text: "Lancez un jeu et revenez ici. Les réglages sont enregistrés par jeu et reviennent d'eux-mêmes à son lancement ; ailleurs, le profil d'énergie d'Armada s'applique.",
-        own_label: "Réglages propres", own_on: "Enregistrés pour ce jeu ; ils reviennent d'eux-mêmes à son lancement.", own_off: "Désactivé : le profil d'énergie d'Armada s'applique.",
+        own_label: "Réglages propres", own_on: "Enregistrés pour ce jeu ; ils reviennent d'eux-mêmes à son lancement.", own_off: "Désactivé : le profil d'énergie d'Armada s'applique.", own_new: "Nouveau jeu : rien ne change tant que vous ne choisissez rien ici.",
         auto_label: "Automatique", fps_label: "Objectif FPS : {0}", fps_none: "FPS : aucun objectif",
         fps_desc_on: "Les fréquences descendent jusqu'à la plus basse qui tient cet objectif.", fps_desc_off: "Sans objectif : rien n'est limité et le GPU automatique suit seulement sa charge.",
         lock_label: "Limiter les FPS avec",
@@ -193,7 +193,7 @@ const STRINGS = {
         st_idle: "en attente (chargement ou menu)",
         cores_title: "Cœurs du CPU",
         cores_help: "Appuyez sur un cœur pour l'éteindre ou l'allumer dans ce jeu.",
-        cores_all: "Tous", cores_only_big: "Gros cœurs seuls", cores_few: "Gros + 2 petits",
+        cores_all: "Tous", cores_only_big: "Gros cœurs seuls", cores_only_small: "Petits cœurs seuls", cores_few: "Gros + 2 petits",
         cores_auto: "Éteindre des cœurs automatiquement",
         cores_checking: "Vérification…", cores_done: "Terminé",
         status_use: "Le jeu utilise {0} cœurs sur {1}",
@@ -213,14 +213,14 @@ const STRINGS = {
         modetxt_gpu: "Die GPU sucht den niedrigsten Takt, der für das Spiel reicht. Die CPU bleibt bei den Grenzen unten.",
         modetxt_cpu: "Die CPU sucht den niedrigsten Takt, der das Ziel hält. Die GPU bleibt bei den Grenzen unten.",
         modetxt_both: "CPU und GPU suchen die niedrigsten Takte, die das Ziel halten. Spart am meisten.",
-        st_base: "misst", st_gpu: "stellt die GPU ein", st_down: "sucht den niedrigsten Takt", st_hold: "stabil", st_recover: "erholt sich",
-        limtxt_gamescope: "Steams Bildratenbegrenzer (gamescope). Wirkt sofort und wird beim Beenden des Spiels zurückgesetzt.",
+        st_base: "misst", st_gpu: "stellt die GPU ein", st_down: "sucht den niedrigsten Takt", st_hold: "stabil", st_recover: "erholt sich", st_limit: "am Limit des Geräts",
+        limtxt_gamescope: "Steams Bildratenbegrenzer (gamescope). Wirkt sofort und wird beim Beenden des Spiels zurückgesetzt. Hält nur Werte, durch die sich die Hz des Bildschirms teilen lassen (60 Hz: 60, 30, 20, 15); für andere MangoHud nehmen.",
         limtxt_mangohud: "Unsichtbares MangoHud im Spiel. Schaltet sofort ein und aus (nur der erste Start nach dem Anlegen des Profils braucht einen Neustart des Spiels).",
         limtxt_off: "Hier wird nichts begrenzt: Das Spiel läuft frei oder mit der Grenze aus seinen eigenen Optionen.",
         core_small: "Kleine Kerne", core_mid: "Mittlere Kerne", core_big: "Große Kerne", cluster: "Cluster {0}", game_n: "Spiel {0}",
         loading: "Lädt…", nogame_title: "Kein Spiel geöffnet",
         nogame_text: "Starte ein Spiel und komm hierher zurück. Einstellungen werden pro Spiel gespeichert und beim Start automatisch übernommen; sonst gilt Armadas Energieprofil.",
-        own_label: "Eigene Einstellungen", own_on: "Für dieses Spiel gespeichert; werden beim Start automatisch übernommen.", own_off: "Aus: Armadas Energieprofil gilt.",
+        own_label: "Eigene Einstellungen", own_on: "Für dieses Spiel gespeichert; werden beim Start automatisch übernommen.", own_off: "Aus: Armadas Energieprofil gilt.", own_new: "Neues Spiel: Es ändert sich nichts, bis du hier etwas auswählst.",
         auto_label: "Automatik", fps_label: "FPS-Ziel: {0}", fps_none: "FPS: kein Ziel",
         fps_desc_on: "Die Takte sinken bis zum niedrigsten, der dieses Ziel hält.", fps_desc_off: "Ohne Ziel wird nichts begrenzt, und die automatische GPU folgt nur ihrer Auslastung.",
         lock_label: "FPS begrenzen mit",
@@ -239,7 +239,7 @@ const STRINGS = {
         st_idle: "wartet (Laden oder Menü)",
         cores_title: "CPU-Kerne",
         cores_help: "Drücke auf einen Kern, um ihn für dieses Spiel aus- oder einzuschalten.",
-        cores_all: "Alle", cores_only_big: "Nur große", cores_few: "Große + 2 kleine",
+        cores_all: "Alle", cores_only_big: "Nur große", cores_only_small: "Nur kleine", cores_few: "Große + 2 kleine",
         cores_auto: "Kerne automatisch abschalten",
         cores_checking: "Wird geprüft…", cores_done: "Fertig",
         status_use: "Das Spiel nutzt {0} von {1} Kernen",
@@ -259,14 +259,14 @@ const STRINGS = {
         modetxt_gpu: "La GPU cerca la frequenza più bassa che basta al gioco. La CPU resta ai limiti qui sotto.",
         modetxt_cpu: "La CPU cerca la frequenza più bassa che mantiene l'obiettivo. La GPU resta ai limiti qui sotto.",
         modetxt_both: "CPU e GPU cercano le frequenze più basse che mantengono l'obiettivo. È ciò che fa risparmiare di più.",
-        st_base: "misurazione", st_gpu: "regolazione della GPU", st_down: "ricerca della frequenza più bassa", st_hold: "stabile", st_recover: "recupero",
-        limtxt_gamescope: "Limitatore di Steam (gamescope). Si applica subito e torna normale alla chiusura del gioco.",
+        st_base: "misurazione", st_gpu: "regolazione della GPU", st_down: "ricerca della frequenza più bassa", st_hold: "stabile", st_recover: "recupero", st_limit: "al limite del dispositivo",
+        limtxt_gamescope: "Limitatore di Steam (gamescope). Si applica subito e torna normale alla chiusura del gioco. Tiene solo i valori che dividono gli Hz dello schermo (60 Hz: 60, 30, 20, 15); per gli altri usa MangoHud.",
         limtxt_mangohud: "MangoHud invisibile nel gioco. Si attiva e disattiva subito (solo il primo avvio dopo la creazione del profilo richiede di riavviare il gioco).",
         limtxt_off: "Qui non si limita nulla: il gioco gira libero o al limite delle sue opzioni.",
         core_small: "Core piccoli", core_mid: "Core medi", core_big: "Core grandi", cluster: "Cluster {0}", game_n: "Gioco {0}",
         loading: "Caricamento…", nogame_title: "Nessun gioco aperto",
         nogame_text: "Apri un gioco e torna qui. Le impostazioni sono salvate per ogni gioco e tornano da sole quando si avvia; altrimenti vale il profilo energetico di Armada.",
-        own_label: "Impostazioni proprie", own_on: "Salvate per questo gioco; tornano da sole quando si avvia.", own_off: "Disattivato: vale il profilo energetico di Armada.",
+        own_label: "Impostazioni proprie", own_on: "Salvate per questo gioco; tornano da sole quando si avvia.", own_off: "Disattivato: vale il profilo energetico di Armada.", own_new: "Gioco nuovo: non cambia nulla finché non scegli qualcosa qui.",
         auto_label: "Automatico", fps_label: "Obiettivo FPS: {0}", fps_none: "FPS: nessun obiettivo",
         fps_desc_on: "Le frequenze scendono fino alla più bassa che mantiene questo obiettivo.", fps_desc_off: "Senza obiettivo: nulla è limitato e la GPU automatica segue solo il proprio carico.",
         lock_label: "Limita FPS con",
@@ -285,7 +285,7 @@ const STRINGS = {
         st_idle: "in attesa (caricamento o menu)",
         cores_title: "Core della CPU",
         cores_help: "Premi un core per spegnerlo o accenderlo in questo gioco.",
-        cores_all: "Tutti", cores_only_big: "Solo i grandi", cores_few: "Grandi + 2",
+        cores_all: "Tutti", cores_only_big: "Solo i grandi", cores_only_small: "Solo i piccoli", cores_few: "Grandi + 2",
         cores_auto: "Spegnere i core automaticamente",
         cores_checking: "Verifica in corso…", cores_done: "Completato",
         status_use: "Il gioco usa {0} core su {1}",
@@ -305,14 +305,14 @@ const STRINGS = {
         modetxt_gpu: "GPU ищет самую низкую частоту, которой хватает игре. CPU остаётся в пределах ниже.",
         modetxt_cpu: "CPU ищет самую низкую частоту, при которой держится цель. GPU остаётся в пределах ниже.",
         modetxt_both: "CPU и GPU ищут самые низкие частоты, при которых держится цель. Экономит больше всего.",
-        st_base: "измерение", st_gpu: "настройка GPU", st_down: "поиск минимальной частоты", st_hold: "стабильно", st_recover: "восстановление",
-        limtxt_gamescope: "Ограничитель Steam (gamescope). Действует сразу и сбрасывается при закрытии игры.",
+        st_base: "измерение", st_gpu: "настройка GPU", st_down: "поиск минимальной частоты", st_hold: "стабильно", st_recover: "восстановление", st_limit: "на пределе устройства",
+        limtxt_gamescope: "Ограничитель Steam (gamescope). Действует сразу и сбрасывается при закрытии игры. Держит только значения, на которые частота экрана делится без остатка (60 Гц: 60, 30, 20, 15); для других выберите MangoHud.",
         limtxt_mangohud: "Невидимый MangoHud внутри игры. Включается и выключается сразу (перезапуск игры нужен только при первом запуске после создания профиля).",
         limtxt_off: "Здесь ничего не ограничивается: игра идёт свободно или по пределу из своих настроек.",
         core_small: "Малые ядра", core_mid: "Средние ядра", core_big: "Большие ядра", cluster: "Кластер {0}", game_n: "Игра {0}",
         loading: "Загрузка…", nogame_title: "Игра не запущена",
         nogame_text: "Запустите игру и вернитесь сюда. Настройки сохраняются для каждой игры и применяются сами при её запуске; в остальное время действует профиль питания Armada.",
-        own_label: "Свои настройки", own_on: "Сохранены для этой игры; применяются сами при запуске.", own_off: "Выкл.: действует профиль питания Armada.",
+        own_label: "Свои настройки", own_on: "Сохранены для этой игры; применяются сами при запуске.", own_off: "Выкл.: действует профиль питания Armada.", own_new: "Новая игра: ничего не меняется, пока вы не выберете что-нибудь здесь.",
         auto_label: "Автоматика", fps_label: "Цель FPS: {0}", fps_none: "FPS: без цели",
         fps_desc_on: "Частоты опускаются до минимальных, при которых держится эта цель.", fps_desc_off: "Без цели ничего не ограничивается, а автоматика GPU следит только за его загрузкой.",
         lock_label: "Ограничивать FPS через",
@@ -331,7 +331,7 @@ const STRINGS = {
         st_idle: "ожидание (загрузка или меню)",
         cores_title: "Ядра CPU",
         cores_help: "Нажмите на ядро, чтобы выключить или включить его для этой игры.",
-        cores_all: "Все", cores_only_big: "Только большие", cores_few: "Большие + 2",
+        cores_all: "Все", cores_only_big: "Только большие", cores_only_small: "Только малые", cores_few: "Большие + 2",
         cores_auto: "Выключать ядра автоматически",
         cores_checking: "Проверка…", cores_done: "Готово",
         status_use: "Игра использует {0} из {1} ядер",
@@ -351,14 +351,14 @@ const STRINGS = {
         modetxt_gpu: "GPU がゲームに足りる最低のクロックを探します。CPU は下の上限のままです。",
         modetxt_cpu: "CPU が目標を保てる最低のクロックを探します。GPU は下の上限のままです。",
         modetxt_both: "CPU と GPU が目標を保てる最低のクロックを探します。最も省電力です。",
-        st_base: "測定中", st_gpu: "GPU を調整中", st_down: "最低クロックを探索中", st_hold: "安定", st_recover: "回復中",
-        limtxt_gamescope: "Steam のフレームリミッター（gamescope）。すぐに効き、ゲーム終了時に元に戻ります。",
+        st_base: "測定中", st_gpu: "GPU を調整中", st_down: "最低クロックを探索中", st_hold: "安定", st_recover: "回復中", st_limit: "本体の性能上限",
+        limtxt_gamescope: "Steam のフレームリミッター（gamescope）。すぐに効き、ゲーム終了時に元に戻ります。保てるのは画面の Hz を割り切れる値だけです（60 Hz：60、30、20、15）。それ以外は MangoHud を使ってください。",
         limtxt_mangohud: "ゲーム内の非表示の MangoHud。すぐにオン・オフできます（プロファイル作成後の最初の起動だけゲームの再起動が必要です）。",
         limtxt_off: "ここでは制限しません。ゲームは自由に、またはゲーム側の設定の上限で動きます。",
         core_small: "小コア", core_mid: "中コア", core_big: "大コア", cluster: "クラスター {0}", game_n: "ゲーム {0}",
         loading: "読み込み中…", nogame_title: "ゲームが起動していません",
         nogame_text: "ゲームを起動してからここに戻ってください。設定はゲームごとに保存され、起動時に自動で適用されます。それ以外は Armada の電源プロファイルが使われます。",
-        own_label: "個別設定", own_on: "このゲーム用に保存済み。起動時に自動で適用されます。", own_off: "オフ：Armada の電源プロファイルが適用されます。",
+        own_label: "個別設定", own_on: "このゲーム用に保存済み。起動時に自動で適用されます。", own_off: "オフ：Armada の電源プロファイルが適用されます。", own_new: "新しいゲーム：ここで何かを選ぶまで何も変わりません。",
         auto_label: "自動", fps_label: "目標 FPS：{0}", fps_none: "FPS：目標なし",
         fps_desc_on: "この目標を保てる最低のクロックまで下げます。", fps_desc_off: "目標なし：制限はかからず、自動 GPU は使用率だけを見ます。",
         lock_label: "FPS の制限方法",
@@ -377,7 +377,7 @@ const STRINGS = {
         st_idle: "待機中（読み込みまたはメニュー）",
         cores_title: "CPU コア",
         cores_help: "コアを押すと、このゲームでのオン・オフを切り替えます。",
-        cores_all: "すべて", cores_only_big: "大コアのみ", cores_few: "大 + 小2",
+        cores_all: "すべて", cores_only_big: "大コアのみ", cores_only_small: "小コアのみ", cores_few: "大 + 小2",
         cores_auto: "コアを自動でオフにする",
         cores_checking: "確認中…", cores_done: "完了",
         status_use: "ゲームは {1} コア中 {0} コアを使用",
@@ -397,14 +397,14 @@ const STRINGS = {
         modetxt_gpu: "GPU가 게임에 충분한 가장 낮은 클럭을 찾습니다. CPU는 아래 한도를 유지합니다.",
         modetxt_cpu: "CPU가 목표를 유지하는 가장 낮은 클럭을 찾습니다. GPU는 아래 한도를 유지합니다.",
         modetxt_both: "CPU와 GPU가 목표를 유지하는 가장 낮은 클럭을 찾습니다. 가장 많이 절약됩니다.",
-        st_base: "측정 중", st_gpu: "GPU 조정 중", st_down: "최저 클럭 찾는 중", st_hold: "안정", st_recover: "복구 중",
-        limtxt_gamescope: "Steam 프레임 제한(gamescope). 즉시 적용되며 게임을 닫으면 원래대로 돌아갑니다.",
+        st_base: "측정 중", st_gpu: "GPU 조정 중", st_down: "최저 클럭 찾는 중", st_hold: "안정", st_recover: "복구 중", st_limit: "기기 성능 한계",
+        limtxt_gamescope: "Steam 프레임 제한(gamescope). 즉시 적용되며 게임을 닫으면 원래대로 돌아갑니다. 화면 Hz가 나누어떨어지는 값만 유지합니다(60Hz: 60, 30, 20, 15). 다른 값은 MangoHud를 사용하세요.",
         limtxt_mangohud: "게임 안의 보이지 않는 MangoHud. 즉시 켜고 끌 수 있습니다(프로필을 만든 뒤 첫 실행만 게임을 다시 시작해야 합니다).",
         limtxt_off: "여기서는 제한하지 않습니다. 게임이 자유롭게 또는 게임 자체 설정의 한도로 실행됩니다.",
         core_small: "작은 코어", core_mid: "중간 코어", core_big: "큰 코어", cluster: "클러스터 {0}", game_n: "게임 {0}",
         loading: "불러오는 중…", nogame_title: "실행 중인 게임 없음",
         nogame_text: "게임을 실행한 뒤 여기로 돌아오세요. 설정은 게임별로 저장되며 실행 시 자동으로 적용됩니다. 그 외에는 Armada 전원 프로필이 적용됩니다.",
-        own_label: "개별 설정", own_on: "이 게임에 저장됨. 실행 시 자동으로 적용됩니다.", own_off: "꺼짐: Armada 전원 프로필이 적용됩니다.",
+        own_label: "개별 설정", own_on: "이 게임에 저장됨. 실행 시 자동으로 적용됩니다.", own_off: "꺼짐: Armada 전원 프로필이 적용됩니다.", own_new: "새 게임: 여기서 무언가를 선택하기 전에는 아무것도 바뀌지 않습니다.",
         auto_label: "자동", fps_label: "목표 FPS: {0}", fps_none: "FPS: 목표 없음",
         fps_desc_on: "이 목표를 유지하는 가장 낮은 클럭까지 내립니다.", fps_desc_off: "목표 없음: 제한이 없으며 자동 GPU는 사용률만 따릅니다.",
         lock_label: "FPS 제한 방식",
@@ -423,7 +423,7 @@ const STRINGS = {
         st_idle: "대기 중(로딩 또는 메뉴)",
         cores_title: "CPU 코어",
         cores_help: "코어를 누르면 이 게임에서 끄거나 켭니다.",
-        cores_all: "전체", cores_only_big: "큰 코어만", cores_few: "큰 코어 + 2",
+        cores_all: "전체", cores_only_big: "큰 코어만", cores_only_small: "작은 코어만", cores_few: "큰 코어 + 2",
         cores_auto: "코어 자동으로 끄기",
         cores_checking: "확인 중…", cores_done: "완료",
         status_use: "게임이 {1}개 중 {0}개 코어 사용",
@@ -443,14 +443,14 @@ const STRINGS = {
         modetxt_gpu: "GPU 寻找足以运行游戏的最低频率。CPU 保持下方的限制。",
         modetxt_cpu: "CPU 寻找能维持目标的最低频率。GPU 保持下方的限制。",
         modetxt_both: "CPU 和 GPU 寻找能维持目标的最低频率。最省电。",
-        st_base: "测量中", st_gpu: "调整 GPU", st_down: "寻找最低频率", st_hold: "稳定", st_recover: "恢复中",
-        limtxt_gamescope: "Steam 帧率限制（gamescope）。立即生效，游戏关闭后恢复原状。",
+        st_base: "测量中", st_gpu: "调整 GPU", st_down: "寻找最低频率", st_hold: "稳定", st_recover: "恢复中", st_limit: "已达设备性能上限",
+        limtxt_gamescope: "Steam 帧率限制（gamescope）。立即生效，游戏关闭后恢复原状。只能稳定在能整除屏幕刷新率的数值（60 Hz：60、30、20、15）；其他数值请用 MangoHud。",
         limtxt_mangohud: "游戏内隐藏的 MangoHud。可即时开关（仅在创建配置后的首次启动需要重启游戏）。",
         limtxt_off: "此处不做限制：游戏自由运行，或使用其自身设置的上限。",
         core_small: "小核", core_mid: "中核", core_big: "大核", cluster: "集群 {0}", game_n: "游戏 {0}",
         loading: "加载中…", nogame_title: "没有正在运行的游戏",
         nogame_text: "打开一个游戏后再回到这里。设置按游戏保存，启动时自动生效；其余时间使用 Armada 的电源配置。",
-        own_label: "独立设置", own_on: "已为此游戏保存；启动时自动生效。", own_off: "关闭：使用 Armada 的电源配置。",
+        own_label: "独立设置", own_on: "已为此游戏保存；启动时自动生效。", own_off: "关闭：使用 Armada 的电源配置。", own_new: "新游戏：在此处作出选择之前，不会更改任何内容。",
         auto_label: "自动", fps_label: "目标 FPS：{0}", fps_none: "FPS：无目标",
         fps_desc_on: "频率会降到能维持此目标的最低值。", fps_desc_off: "无目标：不做限制，自动 GPU 只根据占用率调整。",
         lock_label: "FPS 限制方式",
@@ -469,7 +469,7 @@ const STRINGS = {
         st_idle: "等待中（加载或菜单）",
         cores_title: "CPU 核心",
         cores_help: "按下某个核心即可为此游戏关闭或开启它。",
-        cores_all: "全部", cores_only_big: "仅大核", cores_few: "大核 + 2 小核",
+        cores_all: "全部", cores_only_big: "仅大核", cores_only_small: "仅小核", cores_few: "大核 + 2 小核",
         cores_auto: "自动关闭核心",
         cores_checking: "检测中…", cores_done: "已完成",
         status_use: "游戏使用 {1} 个核心中的 {0} 个",
@@ -645,7 +645,7 @@ async function limitTick() {
     const lim = s.limiter || {};
     const want = (lim.kind === "gamescope" || lim.kind === "mangohud-pending") && lim.fps ? lim.fps : 0;
     // profiles made before 0.2.6 have no layer in their launch options yet: add it once (from the next launch)
-    if (s.active && s.games && s.games[s.active] && s.mangohud && !layerAsked[s.active]) {
+    if (s.active && s.games && wantsMangohud(s.games[s.active]) && s.mangohud && !layerAsked[s.active]) {
         layerAsked[s.active] = true;
         setMangohudLaunch(s.active, true, s.mangohud).catch(() => { layerAsked[s.active] = false; });
     }
@@ -654,8 +654,10 @@ async function limitTick() {
 
 // Every game with a profile gets the (invisible, unlimited) MangoHud layer in its launch options, so MangoHud's
 // FPS lock can go on, off or change value with the game running (the layer re-reads its config file). A layer can
-// only be loaded when the game starts: the first launch after the profile is made has none yet.
-const wantsMangohud = (cfg) => !!cfg;
+// only be loaded when the game starts: the first launch after the profile is made has none yet. The settings a game
+// gets by itself the first time it is opened change nothing, this included, until something is chosen in them.
+const isUntouched = (cfg) => !!cfg && cfg.untouched === true;
+const wantsMangohud = (cfg) => !!cfg && !isUntouched(cfg);
 const layerAsked = {};
 
 // Same rule as the backend's game_mode(): profiles saved before 0.1.7 have no mode.
@@ -677,6 +679,7 @@ function nearestIndex(freqs, value) {
 function clusterLabel(policies, index) {
     if (policies.length === 2) return index === 0 ? t("core_small") : t("core_big");
     if (policies.length === 3) return [t("core_small"), t("core_mid"), t("core_big")][index];
+    if (policies.length === 4) return [t("core_small"), t("core_mid"), t("core_mid"), t("core_big")][index]; // 8 Gen 3: its mid cores have two clocks
     return t("cluster", index + 1);
 }
 
@@ -770,19 +773,15 @@ function CoreTile({ core, color, off, auto, onToggle }) {
         ],
     });
 }
-function CoreGrid({ policies, cores, off, auto, onChange }) {
+function CoreGrid({ policies, cores, sets, off, auto, onChange }) {
     const present = cores.map((c) => c.id);
     const toggle = (id) => {
         const next = off.includes(id) ? off.filter((c) => c !== id) : [...off, id].sort((a, b) => a - b);
         if (present.length - next.length >= 2) onChange(next);
     };
-    // the sets worth trying: everything, the big cores alone, the big ones and two small ones
-    const ids = (p) => String(p.cpus || "").split(/\s+/).filter(Boolean).map(Number).filter((c) => present.includes(c));
-    const big = policies.length > 1 ? ids(policies[policies.length - 1]) : [];
-    const rest = present.filter((c) => !big.includes(c));
-    const sets = big.length >= 2 && rest.length > 2 ? [["cores_all", []], ["cores_few", rest.slice(2)], ["cores_only_big", rest]] : [];
+    // one tap sets, worked out by the backend from what Armada says about this chip
     const chips = sets.length ? h(DFL.Focusable, { "flow-children": "row", style: { display: "flex", gap: "5px" }, children: sets.map(([k, set]) =>
-        h(Chip, { text: t(k), on: set.join() === off.join(), onPick: () => onChange(set) }, k)) }, "chips") : null;
+        h(Chip, { text: t("cores_" + k), on: set.join() === off.join(), onPick: () => { if (set.join() !== off.join()) onChange(set); } }, k)) }, "chips") : null;
     return h(Row, { children: h("div", { style: { display: "flex", flexDirection: "column", gap: "8px", padding: "2px 0 6px" }, children: [chips, ...policies.map((p, i) => {
         const ids = String(p.cpus || "").split(/\s+/).filter(Boolean).map(Number).filter((c) => present.includes(c));
         const on = ids.filter((c) => !off.includes(c) && !auto.includes(c)).length;
@@ -844,7 +843,7 @@ function FreqSlider({ label, freqs, value, onChange, toMhz }) {
         label: `${label}: ${toMhz(freqs[idx])} MHz`,
         value: idx, min: 0, max: Math.max(freqs.length - 1, 1), step: 1,
         childrenContainerWidth: "max",
-        onChange: (i) => onChange(freqs[Math.min(Math.max(Math.round(i), 0), freqs.length - 1)]),
+        onChange: (i) => { const n = Math.min(Math.max(Math.round(i), 0), freqs.length - 1); if (n !== idx) onChange(freqs[n]); },
     }) });
 }
 
@@ -910,12 +909,17 @@ function Content() {
             }).catch((e) => setError(String(e)));
         }, 400);
     };
-    const save = (changes) => queueSave({ ...cfg, name: game.name, ...changes });
+    // the first choice in a new game's settings: from there on they are the clocks as they are now, plus that choice
+    const untouched = isUntouched(cfg);
+    const save = (changes) => {
+        const base = untouched ? defaultsFromNow(state, game.name) : cfg;
+        queueSave({ ...base, name: game.name, ...changes, ...(changes.cpu ? { cpu: { ...base.cpu, ...changes.cpu } } : {}) });
+    };
 
     const enabled = !!cfg && cfg.enabled !== false;
     const main = [h(Row, { children: h(DFL.ToggleField, {
         label: t("own_label"),
-        description: enabled ? t("own_on") : t("own_off"),
+        description: t(!enabled ? "own_off" : untouched ? "own_new" : "own_on"),
         checked: enabled,
         onChange: (on) => {
             if (on) queueSave({ ...(saved || defaultsFromNow(state, game.name)), enabled: true, name: game.name });
@@ -980,7 +984,7 @@ function Content() {
             lines.push(t("status_gpu", state.auto.mhz, Math.round(state.auto.busy * 100)));
         }
         if (state.usage && live) lines.push(t("status_use", state.usage.cores, state.cores.filter((c) => c.on).length));
-        if (!live) lines.splice(0, lines.length, t("applying"));
+        if (!live) lines.splice(0, lines.length, ...(untouched ? [] : [t("applying")]));
         if (lines.length) main.push(h(Status, { lines }, "status"));
 
         const notes = [];
@@ -1003,7 +1007,7 @@ function Content() {
             const off = cfg.cores_off || [];
             const ca = cpuAuto && cfg.cores_auto !== false && state.core_auto && state.core_auto.appid === game.appid ? state.core_auto : null;
             const autoOff = ca ? state.cores.filter((c) => !c.on && ca.off.includes(c.id)).map((c) => c.id) : [];
-            const rows = [h(CoreGrid, { policies: state.policies, cores: state.cores, off, auto: autoOff, onChange: (next) => save({ cores_off: next }) }, "grid"),
+            const rows = [h(CoreGrid, { policies: state.policies, cores: state.cores, sets: state.core_sets || [], off, auto: autoOff, onChange: (next) => save({ cores_off: next }) }, "grid"),
                 h(Row, { children: h(Note, { children: t("cores_help") }) }, "help")];
             if (cpuAuto && state.core_tests !== false) {
                 // while the tests of this start are due or running: checking; once none is left: done

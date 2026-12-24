@@ -21,6 +21,7 @@ import mmap
 import os
 import re
 import select
+import signal
 import statistics
 import struct
 import subprocess
@@ -38,6 +39,7 @@ MISSING_TICKS = 3
 MODES = ("off", "gpu", "cpu", "both")
 SETTINGS = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "games.json")
 _RX_APPID = re.compile(rb"AppId=(\d+)")
+_RX_REAPER = re.compile(rb"\0SteamLaunch\0AppId=(\d+)\0")  # as Steam starts a game, not a command line that only mentions one
 _RX_POLICY = re.compile(r"^policy(\d+)$")
 _RX_ENGINE = re.compile(rb"drm-engine-gpu:\s*(\d+)")
 _RX_CLIENT = re.compile(rb"drm-client-id:\s*(\d+)")
@@ -514,8 +516,9 @@ class ThreadWork:
         self.full_speed = 0.0
         self.hog = False
         self.needed_until = 0.0  # it was left out as a hog and frames were lost: not before then again
+        self.needed_s = 120.0    # twice as long each time
         self.born = time.monotonic()
-        self.load = self.need = self.pace = self.usual = 0.0  # CpuAuto's last figures for it
+        self.load = self.mean_load = self.need = self.pace = self.usual = 0.0  # CpuAuto's last figures for it
         self.rush = (0.0, 0.0)  # until when it needs at least which speed
         try:
             for source in sources:
@@ -874,6 +877,16 @@ def fps_target(cfg):
     return value if isinstance(value, int) and value > 0 else None
 
 
+def untouched(cfg):
+    """The settings a game gets by itself when it is opened for the first time: nothing in them has been chosen yet, so nothing at all is
+    applied, limited or loaded for it. The first choice in the panel makes them settings like any other."""
+    return isinstance(cfg, dict) and cfg.get("untouched") is True
+
+
+def applies(cfg):
+    return isinstance(cfg, dict) and cfg.get("enabled", True) is not False and not untouched(cfg)
+
+
 def manual_off(cfg):
     """The cores the player turned off for this game."""
     off = cfg.get("cores_off") if isinstance(cfg, dict) else None
@@ -888,9 +901,10 @@ class ProcScan:
 
     def __init__(self):
         self.others = {}
+        self.launched = set()  # the games of the last look that Steam itself started
 
     def games(self):
-        out = {}
+        out, launched = {}, set()
         try:
             pids = [p for p in os.listdir("/proc") if p.isdigit()]
         except OSError:
@@ -910,9 +924,10 @@ class ProcScan:
             if ids:
                 for m in ids:
                     out.setdefault(m.decode(), []).append(int(pid))
+                launched.update(m.decode() for m in _RX_REAPER.findall(cmd) if m != b"0")
             else:
                 others[pid] = seen + 1
-        self.others = others
+        self.others, self.launched = others, launched
         return out
 
 
@@ -1019,15 +1034,22 @@ class FrameRef:
     `goal()` is the FPS the steps must keep: the target, or what the game does at full clocks when that is less
     (8 of the 20 games saved on 2026-11-18 had p97 54-120 ms at 30 FPS targets: they do not hold 30, and 0.1.6
     then never lowered anything). The game's own FPS is taken from the median frame, so a loading hitch during the
-    measure does not lower the goal."""
+    measure does not lower the goal.
+
+    `cap` is a limit of the game's own under the target (a film at 30 FPS): there is nothing to gain over that. The rate
+    stands still then, which it never does where the device is what is short (Metro 2033 on an 8 Gen 2, 2026-12-23: 82 % of the
+    stretches of 6 s held at 30 FPS stay within 2.5 %, none of those at the device's limits)."""
     BASE_S = 10.0
     MIN_GOAL = 0.6  # never aim lower than this share of the target
+    STILL_S = 6
+    STILL = 0.025
 
     def __init__(self, probe, target, base_p97=None, base_fps=None):
         self.probe = probe
         self.target = target
         self.base = base_p97
         self.base_fps = base_fps
+        self.cap = None
         self.t0 = time.monotonic()
         # Under gamescope's own frame limiter the app frame times it reports have lone spikes the screen does not
         # show (Yakuza 2026-11-18: no stutter seen, yet 3+ "slow frames" every few seconds pushed CPU and GPU to
@@ -1063,9 +1085,26 @@ class FrameRef:
         self.base_fps = min(float(self.target), 1000.0 / percentile(frames, 0.5))
 
     def goal(self):
+        if self.cap:
+            return self.cap
         if self.base_fps and self.base_fps < self.target * 0.95:
             return max(self.base_fps, self.target * self.MIN_GOAL)
         return float(self.target)
+
+    def best(self):
+        """All there is to gain: the target, or the game's own limit. `goal` may be less, what the device can do here."""
+        return self.cap or float(self.target)
+
+    def still(self):
+        """The FPS of the last STILL_S when they stood still, else None."""
+        now, seconds = time.monotonic(), [[] for _ in range(self.STILL_S)]
+        for t, ms in self.probe.since(now - self.STILL_S):
+            seconds[min(max(int(now - t), 0), self.STILL_S - 1)].append(ms)
+        if min(map(len, seconds)) < 5:
+            return None
+        rates = [frame_stats(frames)[0] for frames in seconds]
+        rate = sum(rates) / len(rates)
+        return rate if max(rates) - min(rates) <= rate * self.STILL else None
 
     def limit(self):
         return self.base * 1.10 + 1
@@ -1224,6 +1263,8 @@ class GpuAuto:
         self.blamed = False    # CpuAuto: frames are short, and the last thing that went down is this clock
         self.hold = 0.0        # CpuAuto is watching a change of its own: no step down before
         self.direct = False    # CpuAuto had it at its top for a test: back to what the work asks for at once
+        self.aside = False     # CpuAuto: the target is out of reach, the driver's own governor chooses
+        self.span = None       # between these clocks
         self.room = self.FULL
         self.ease_at, self.ease_s = 0.0, self.EASE_S
         self.guard_idx = -1
@@ -1377,7 +1418,7 @@ class GpuAuto:
             return
         if self.check is None and self.written and self.stable_for() >= self.CHECK_S:
             seen, fps = (self.work(self.CHECK_S) or 0.0) * 1e6 / self.written, self.ref.fps(self.CHECK_S)
-            if seen > self.room * 1.1 and fps and fps >= self.ref.target * 0.985 and self.ref.ok(self.CHECK_S, gpu=True):
+            if seen > self.room * 1.1 and fps and fps >= self.ref.best() * 0.985 and self.ref.ok(self.CHECK_S, gpu=True):
                 decky.logger.info(f"gpu auto: {seen * 100:.0f} % busy with the frames on time, not {self.room * 100:.0f} % at most")
                 self.room, self.ease_at = min(seen, self.FULL), min(self.ease_at, now + self.EASE_S)
         if now < max(self.ease_at, self.hold) or self.check is not None:
@@ -1387,11 +1428,11 @@ class GpuAuto:
         if self.room == self.FULL:
             self.ease_s = self.EASE_S
 
-    def full(self, seconds=1.0):
+    def full(self, seconds=1.0, least=0.965):
         """The GPU is what is short: busy all the time at the highest clock it may use."""
-        if self.load(seconds) < 0.965:
+        if self.load(seconds) < least:
             return False
-        if self.control:
+        if self.control and not self.aside:
             return self.idx is not None and self.top is not None and self.idx >= self.top
         top = int(read(os.path.join(self.path, "max_freq"), "0") or 0)
         return (self.work(seconds) or 0.0) * 1e6 >= top * 0.93
@@ -1458,7 +1499,7 @@ class GpuAuto:
             return False  # loading, paused: nothing to judge
         if was is None:
             return self.ref.ok(self.CHECK_S, gpu=True) is False
-        fps_floor = min(was[0], self.ref.goal()) * (0.982 if self.by_cause else 0.97)
+        fps_floor = min(was[0], self.ref.best()) * (0.982 if self.by_cause else 0.97)
         p97_limit = max(self.ref.limit(), was[1] * 1.10 + 1)
         if now[0] < fps_floor or now[1] > p97_limit:
             return True
@@ -1508,6 +1549,16 @@ class GpuAuto:
         self.top = top
         guard = self.guard_idx if now < self.guard_until else -1
         bottom = min(max(nearest_index(self.freqs, max(floor_hz or 0, self.ext_floor, self.fps_floor)), guard), top)
+        if self.aside:
+            span = (self.freqs[min(max(nearest_index(self.freqs, max(floor_hz or 0, self.ext_floor)), 0), top)], self.freqs[top])
+            if span != self.span or int(read(os.path.join(self.path, "max_freq"), "0") or 0) != span[1]:
+                self.span = span
+                write(os.path.join(self.path, "min_freq"), self.freqs[0])  # never over the maximum on the way
+                write(os.path.join(self.path, "max_freq"), span[1])
+                write(os.path.join(self.path, "min_freq"), span[0])
+            self.idx, self.written, self.check, self.low_since, self.changed = top, None, None, None, now
+            return
+        self.span = None
         if self.idx is None:
             self.idx = top
             self.lock(self.freqs[self.idx])
@@ -1557,7 +1608,7 @@ class GpuAuto:
             # it can't do more work than its clock allows, but the frames tell how much is missing: the last three, or the
             # one on its way
             frames = self.ref.probe.window(0.5)[-3:]
-            missing = max(sum(frames) / 3 if len(frames) == 3 else 0.0, self.ref.probe.pending()) * self.ref.goal() / 1000
+            missing = max(sum(frames) / 3 if len(frames) == 3 else 0.0, self.ref.probe.pending()) * self.ref.best() / 1000
             if missing > (1.05 if min(b for _, b in self.hist[-2:]) > self.GUARD_WORK else 1.2):
                 need = self.freqs[self.idx] * min(missing, 3.0) / self.room
                 fast = next((i for i, f in enumerate(self.freqs) if f >= need), len(self.freqs) - 1)
@@ -2145,7 +2196,16 @@ class CpuAuto:
       than a faster GPU, and the GPU may only be busy for what that leaves of a frame's time. The threads take turns then
       too: those with CHAIN of the lead's work get its speed, or what it gains is lost on the slower cores of the others.
     - `margin` is eased off again, one STEP at a time, and kept with the game: it is a proportion, not a clock, so it holds
-      in every scene."""
+      in every scene.
+    - a target out of reach (`limit`): clocks that are just enough for the frames as they come keep them from coming faster.
+      Metro 2033's benchmark at 60 FPS on an 8 Gen 2, 2026-12-23, had 42.0 FPS, against 46.5 without the plugin at the same
+      power. So everything goes up. Where the GPU can't do more, the CPU still gets only what it needs. In any other case the
+      clocks are left to the system after TIGHT_S (`aside`), as without the plugin, until the target has been held for LIMIT_S.
+      The threads are left alone meanwhile, for the counters cost the game something too: up to 7 us each time a thread goes to
+      sleep and comes back, 6000 times a second for the busiest one there.
+    - when the rate stands still under the target and neither the CPU nor the GPU is busy all the time, it is the game's own
+      limit (FrameRef.cap), and clocks that are enough for that are enough. Every now and then a test at full clocks shows whether
+      it still is."""
     LIVE = True      # wants every pass
     LOCK = os.environ.get("EPJ_CPU_LOCK", "1") == "1"
     FULL = 0.90
@@ -2204,6 +2264,16 @@ class CpuAuto:
     LEARN_S = 60.0
     THRIFTY = 0.33   # of the small cores' top clock: a slower one saves nothing
     BIG = 0.0        # of the small cores' speed: what the bigger ones have at least, for the work that spills over to them
+    HELD = 0.98      # of the target, over LONG_S: it is held
+    LIMIT_S = 2.0    # for so long, and the clocks may come down again; twice as long when that was too soon
+    LIMIT_MAX_S = 60.0
+    SOON_S = 10.0    # too soon: the frames were short again within this time
+    AGO_S = 60.0     # at the limit so short a while ago: no waiting
+    TIGHT_S = 2.5    # at the limit the threads are looked at for so long, and then left alone
+    PEEK_S = 30.0    # nothing of the game's own holds it back: not looked at again before this, twice as long each time
+    PEEK_MAX_S = 600.0
+    CAP_S = 20.0     # what looked like the game's own limit was not: not before this again, twice as long each time
+    CAP_MAX_S = 600.0
     MARK = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "clocks-locked")
 
     def __init__(self, target, policies, ceilings, learned, on_learned, ref, meter=None):
@@ -2253,6 +2323,17 @@ class CpuAuto:
         self.hinted = -1e9     # when one did last
         self.trial = None      # (until when it is tried out, the margin and the GPU's room before)
         self.eased = -1e9      # the last time the margin was eased
+        self.limited = None    # since when the target is out of reach
+        self.limit_s = self.LIMIT_S
+        self.under = self.here = 0.0  # the last time the target was missed there, the last time there were frames
+        self.freed = -1e9      # the last time it was over
+        self.gpu_short = False  # it is the GPU that can't do more
+        self.still_t = 0.0
+        self.aside = None      # since when the clocks are the system's
+        self.tight = 0.0       # at the limit: since when the threads are looked at
+        self.peeked, self.peek_at, self.peek_s = False, 0.0, self.PEEK_S
+        self.capped, self.cap_at, self.cap_s = 0.0, 0.0, self.CAP_S  # since when there is a cap, from when there may be one
+        self.told = -1e9
         self.ease_at, self.ease_s = now + self.EASE_S, self.EASE_S
         self.pace, self.pace_t = collections.deque(maxlen=6), now
         self.guard_t = self.learn_t = now
@@ -2284,7 +2365,7 @@ class CpuAuto:
             for q in self.order[1:]:
                 slower = [i for i in range(len(self.pols[q]["freqs"])) if self.speed(q, i) <= self.speed(small, self.low[small])]
                 self.low[q] = min(slower[-1] if slower else 0, self.ceil[q])
-            self.at = {q: min(max(i, self.low[q]), self.ceil[q]) for q, i in self.at.items()}
+            self.at = {q: min(max(i, self.low[q]), self.ceil[q]) for q, i in self.at.items()} if self.aside is None else dict(self.ceil)
             if write_now:
                 self.write_all()
 
@@ -2305,18 +2386,21 @@ class CpuAuto:
     def caps(self):
         return {str(q): self.khz(q) for q in sorted(self.pols)}
 
+    def wanted(self, q):
+        """What its files should say."""
+        khz, low = self.khz(q), self.pols[q]["freqs"][0]
+        return {"scaling_max_freq": khz, "scaling_min_freq": khz if self.aside is None else low} if self.LOCK else {"scaling_max_freq": khz}
+
     def write_one(self, q):
         if q in self.asleep:
             return
-        path, khz = self.pols[q]["path"], self.khz(q)
-        names = ["scaling_max_freq"]
-        if self.LOCK:  # the minimum may never be over the maximum
-            up = khz > int(read(os.path.join(path, "scaling_max_freq"), "0") or 0)
-            names.insert(1 if up else 0, "scaling_min_freq")
+        path, want = self.pols[q]["path"], self.wanted(q)
+        # the minimum may never be over the maximum
+        up = want["scaling_max_freq"] > int(read(os.path.join(path, "scaling_max_freq"), "0") or 0)
         try:
-            for name in names:
+            for name in sorted(want, reverse=not up):
                 with open(os.path.join(path, name), "w", encoding="utf-8") as f:
-                    f.write(str(khz))
+                    f.write(str(want[name]))
         except OSError as exc:
             self.asleep.add(q)  # its cores are off; write_all comes when they are back
             decky.logger.info(f"cpu auto: clock of cores {sorted(self.cpus[q])} not written ({exc.strerror})")
@@ -2361,9 +2445,8 @@ class CpuAuto:
     def keep(self, now):
         """Someone else may write the clocks while the game runs (a change of Armada's profile, the way out of standby)."""
         self.guard_t = now
-        names = ("scaling_max_freq", "scaling_min_freq") if self.LOCK else ("scaling_max_freq",)
         for q in self.order:
-            if q not in self.asleep and any(read(os.path.join(self.pols[q]["path"], n)) != str(self.khz(q)) for n in names):
+            if q not in self.asleep and any(read(os.path.join(self.pols[q]["path"], n)) != str(v) for n, v in self.wanted(q).items()):
                 self.write_one(q)
 
     def at_ceiling(self):
@@ -2422,8 +2505,8 @@ class CpuAuto:
 
     # ---- what the threads need
     def lost(self):
-        """Share of the goal under which FAST_S is short: one frame and a half missing."""
-        return 1 - 1.5 / (self.ref.goal() * self.FAST_S)
+        """Share of what there is to gain under which FAST_S is short: one frame and a half missing."""
+        return 1 - 1.5 / (self.ref.best() * self.FAST_S)
 
     def measure(self, now, good, slowest, free, spare, dt):
         """The threads to serve, each with the speed it needs (`need`). `slowest`: the slowest frame of the last moment, in
@@ -2437,7 +2520,7 @@ class CpuAuto:
             t.asks.append((now, look[2] * look[0] / max(self.WIN - look[1], 0.3)))
             while now - t.asks[0][0] > self.SLOW_S:
                 t.asks.popleft()
-            t.pace = mean[2] * mean[0]
+            t.pace, t.mean_load = mean[2] * mean[0], mean[0] + mean[1]
             t.usual = spare * t.pace / max(self.FULL - mean[1], 0.3)
             t.need = max(spare * max(max(v for _, v in t.asks), t.heavy(now, t.born) / self.PEAK), t.usual)
             if last is not None and t.home in self.at:
@@ -2488,6 +2571,15 @@ class CpuAuto:
         """The kinds of cores this thread may use, the smallest first."""
         return [q for q in self.order if self.cpus[q] & t.allowed] or self.order
 
+    def beyond(self, t, can, best):
+        """The CPU and the GPU take turns: the time that these cores can't save is missing from every frame. The next ones that
+        are much faster, then. (8 Gen 2, 2026-12-23: the test ran on the mid cores and brought 22.7 FPS back to 29.9; on the
+        small ones, three times as slow, it was lost again. In an 8 Elite they are alike, and it stays where it is.)"""
+        top = self.speed(best, self.ceil[best])
+        if t.usual * self.margin <= top * self.SLACK:
+            return best
+        return next((q for q in can if self.speed(q, self.ceil[q]) >= top * self.LEAP), best)
+
     def place(self, now, asks):
         """{policy: speed} that serves them all, each on the smallest cores that are fast enough."""
         out = dict.fromkeys(self.order, 0.0)
@@ -2497,6 +2589,8 @@ class CpuAuto:
             best = next((q for q in can if self.speed(q, self.ceil[q]) * stay >= t.need), None)
             if best is None:
                 best = max(can, key=lambda q: self.speed(q, self.ceil[q]))
+            if self.margin > 1.0 and self.lead is not None and t.usual >= self.lead.usual * self.CHAIN:
+                best = self.beyond(t, can, best)
             # none of this is a reason to go to bigger cores: a little faster there is twice the energy. A heavy frame counts
             # as so much work or so many times the usual, whichever is less: the scene may have been another one
             wide = max(t.usual * self.margin, min(heavy, t.usual * times))
@@ -2676,18 +2770,23 @@ class CpuAuto:
         if gpu_auto is not None:
             gpu_auto.hold = self.ease_at  # one at a time, or there is no telling which one it was
 
-    def short(self, now, goal, fps, nobody, gpu_auto):
-        """The frames are short of the goal: whose turn is it to do something? `nobody`: loading, or the GPU gives all it
-        may."""
+    def short(self, now, goal, fps, loading, fed, gpu_auto):
+        """The frames are short of the goal: whose turn is it to do something? `fed`: the GPU gives all it may."""
         if self.short_since is None:
             self.short_since = now
         self.good_since = now
-        lead = self.lead
-        if nobody or lead is not None and lead.home in self.at and (
-                lead.load >= self.FULL if self.at_ceiling() else lead.need > self.speed(lead.home, self.at[lead.home]) * self.SLACK):
-            return  # it gives all it may, or its clock is on the way up already
+        if loading:
+            return
+        lead, waited = self.lead, now - self.short_since >= (self.SHORT_S if now - self.freed > self.AGO_S else 0.2)
+        if fed or lead is not None and lead.home in self.at and self.at_ceiling() and lead.load >= self.FULL:
+            if waited:
+                self.limit(now, gpu_auto)  # one of them gives all it may
+            return
+        if lead is not None and lead.home in self.at and not self.at_ceiling() and (
+                lead.need > self.speed(lead.home, self.at[lead.home]) * self.SLACK):
+            return  # its clock is on the way up already
         if gpu_auto is not None and gpu_auto.control:
-            if gpu_auto.load(0.4) >= 0.93:
+            if gpu_auto.load(0.4) >= 0.93 and gpu_auto.idx < gpu_auto.top:
                 return  # GpuAuto raises it
             if gpu_auto.check is not None:
                 gpu_auto.blamed = True  # its last step down is still being judged: that was it
@@ -2695,20 +2794,26 @@ class CpuAuto:
         if now - self.eased < self.WATCH_S:
             self.widen(now, "eased too far")
             return
-        if now - self.hogged < 3:
+        hogs = [t for t in self.work.threads.values() if t.hog]
+        if hogs and (now - self.hogged < 3 or self.credit <= 0):  # one of those left out is what the frames wait for
             self.hogged = -1e9
-            for t in self.work.threads.values():
-                if t.hog:
-                    t.hog, t.needed_until, t.full_since = False, now + 120, None
+            for t in hogs:
+                t.hog, t.full_since, t.needed_until, t.needed_s = False, None, now + t.needed_s, min(t.needed_s * 2, self.EASE_MAX_S)
             return
-        if now < self.quiet and fps > self.quiet_fps * 0.97 or now - self.short_since < self.SHORT_S:
+        if now < self.quiet and fps > self.quiet_fps * 0.97 or not waited:
             return
-        if self.turns and gpu_auto is not None and gpu_auto.control and self.at_ceiling() and gpu_auto.idx < gpu_auto.top:
+        if self.turns and gpu_auto is not None and gpu_auto.control and self.at_ceiling() and gpu_auto.idx < gpu_auto.top and (
+                now - self.freed > self.AGO_S):
             # they take turns, the CPU already gives all it may
             self.short_since = now
             gpu_auto.tighten(gpu_auto.load(1.0) * fps / goal * 0.97, now)
             decky.logger.info(f"cpu auto: {fps:.1f} FPS with the CPU at its ceiling, GPU up to {gpu_auto.room * 100:.0f} % busy")
             return
+        self.begin(now, fps, gpu_auto)
+
+    def begin(self, now, fps, gpu_auto):
+        """Everything at full clocks for TEST_S: does that give more frames?"""
+        lead = self.lead
         self.test = (now, fps) + ((lead.pace, lead.load) if lead is not None else (0.0, 0.0)) + (
             gpu_auto.load(1.0) if gpu_auto is not None else 0.0,)
         self.full(now)
@@ -2723,10 +2828,13 @@ class CpuAuto:
         self.test = self.short_since = None
         if gpu_auto is not None:
             gpu_auto.fps_floor, gpu_auto.direct = 0, True
-        if after and after < goal * 0.985:
-            self.ref.base_fps = after  # all it can do here
+        if after and (after < goal * 0.985 or after > goal * 1.03):
+            self.uncap(now)  # not even that, or more than that
+            if after < self.target * self.HELD:
+                self.limit(now, gpu_auto)
         lead = self.lead
-        if after >= min(goal * 0.985, before + 0.4 * (goal - before)) and after > before * 1.02 and lead is not None and pace:
+        if before < goal * 0.985 and after >= min(goal * 0.985, before + 0.4 * (goal - before)) and after > before * 1.02 and (
+                lead is not None and pace):
             calm = since - self.loaded
             if calm < self.LOAD_S:
                 self.quiet, self.quiet_fps = now + self.LOAD_S, after
@@ -2735,7 +2843,7 @@ class CpuAuto:
             sure, self.hinted = self.turns or calm >= self.CALM_S or now - self.hinted < self.AGAIN_S, now
             self.trial = None if sure else (now + self.PROOF_S, self.margin, gpu_auto.room if gpu_auto is not None else None)
             top = self.speed(lead.home, self.ceil[lead.home]) if lead.home in self.at else pace
-            self.margin = min(max(top * self.FULL / pace, self.margin), self.MARGIN_MAX)
+            had, self.margin = self.margin, min(max(top * self.FULL / pace, self.margin), self.MARGIN_MAX)
             self.eased, self.ease_at = -1e9, max(self.ease_at, now + self.EASE_S)
             self.ease_s = max(self.ease_s, 2 * self.EASE_S)
             self.quiet_s, self.turns = self.QUIET_S, sure
@@ -2747,11 +2855,107 @@ class CpuAuto:
                 gpu_auto.allow(room, now)
             decky.logger.info(f"cpu auto: {before:.1f} -> {after:.1f} FPS at full clocks: they {'' if sure else 'may '}take turns, "
                               f"margin {self.margin:.2f}, GPU up to {max(room, 0) * 100:.0f} % busy")
+            if self.limited is None and self.margin <= had * 1.03:
+                self.uncap(now)  # that much it had already: nothing less than full clocks does here
+                self.limit(now, gpu_auto)
+            return
+        if self.limited is not None or after > goal * 1.03:
             return
         self.quiet, self.quiet_s = now + self.quiet_s, min(self.quiet_s * 2, self.QUIET_MAX_S)
         self.quiet_fps = after
         decky.logger.info(f"cpu auto: {before:.1f} -> {after:.1f} FPS at full clocks: not the clocks, "
                           f"next look in {self.quiet - now:.0f} s")
+
+    # ---- a target out of reach
+    def limit(self, now, gpu_auto):
+        """Everything up until the target is held again."""
+        away = now - self.freed
+        self.limit_s = min(self.limit_s * 2, self.LIMIT_MAX_S) if away < self.SOON_S else self.LIMIT_S if away > self.AGO_S else self.limit_s
+        self.limited = self.tight = self.under = self.here = self.still_t = now
+        self.short_since, self.peeked, self.peek_at, self.peek_s = None, False, 0.0, self.PEEK_S
+        self.gpu_short = gpu_auto is not None and gpu_auto.full()
+        if now - self.told > 300:
+            self.told = now
+            decky.logger.info(f"cpu auto: {self.fps:.1f} of {self.target} FPS: full clocks until they are held")
+
+    def at_limit(self, now, absent, gpu_auto):
+        """Is it still out of reach, and what is short?"""
+        if absent:  # paused, or loading without a picture
+            self.under = now
+            if now - self.here > self.SOON_S:
+                self.lift(now, gpu_auto)
+            return
+        self.here, fps = now, frame_stats(self.ref.probe.window(self.LONG_S))[0]
+        if fps < self.target * self.HELD:
+            self.under = now
+        elif now - self.under >= self.limit_s:
+            self.lift(now, gpu_auto)
+            return
+        self.gpu_short = gpu_auto is not None and gpu_auto.full(least=0.93 if self.gpu_short else 0.965)
+        still = False
+        if now - self.still_t >= 1.0:
+            self.still_t, self.ref.base_fps = now, min(fps, float(self.target))
+            still = not self.gpu_short and now >= max(self.limited + self.ref.STILL_S, self.cap_at) and self.unmoved() is not None
+        if self.aside is not None:
+            if self.gpu_short or still and now >= self.peek_at:
+                self.peeked = not self.gpu_short
+                self.take(now, gpu_auto)
+        elif not self.gpu_short and now - self.tight >= self.TIGHT_S:
+            lead, rate = self.lead, self.unmoved() if now >= max(self.limited + self.ref.STILL_S, self.cap_at) else None
+            if rate is not None and not (lead is not None and lead.home in self.at and self.at_ceiling() and lead.mean_load >= self.FULL):
+                self.lift(now, gpu_auto)
+                self.ref.cap = self.ref.base_fps = self.quiet_fps = rate
+                self.capped, self.quiet, self.quiet_s = now, now + self.QUIET_S, 2 * self.QUIET_S
+                decky.logger.info(f"cpu auto: the game stays at {rate:.1f} FPS by itself")
+                return
+            if self.peeked:
+                self.peeked, self.peek_at, self.peek_s = False, now + self.peek_s, min(self.peek_s * 2, self.PEEK_MAX_S)
+            self.stand_aside(now, gpu_auto)
+        if self.aside is None and gpu_auto is not None and gpu_auto.control:
+            gpu_auto.fps_floor, gpu_auto.hold = gpu_auto.freqs[-1], now + 0.5
+
+    def unmoved(self):
+        """The rate at which the frames stand still, None when they don't, or when that is the target after all."""
+        rate = self.ref.still()
+        return rate if rate is not None and rate < self.target * 0.95 else None
+
+    def stand_aside(self, now, gpu_auto):
+        """The clocks are the system's own, under the same ceilings, and the threads are left alone."""
+        self.aside = now
+        self.full(now)
+        self.write_all()
+        self.work.close()
+        self.lead = None
+        if gpu_auto is not None:
+            gpu_auto.aside, gpu_auto.fps_floor = True, 0
+
+    def take(self, now, gpu_auto):
+        """The clocks are set here again, all of them up, until the threads are known."""
+        self.known = self.known or now - self.begun >= self.FIRST_S
+        self.aside, self.tight = None, now
+        self.begun = self.judged = self.ref.sorted_to = now
+        self.work.t = self.work.picked = 0.0
+        self.write_all()
+        if gpu_auto is not None:
+            gpu_auto.aside, gpu_auto.fps_floor, gpu_auto.hold = False, gpu_auto.freqs[-1], now + 0.5
+
+    def lift(self, now, gpu_auto):
+        if self.aside is not None:
+            self.take(now, gpu_auto)
+        self.limited, self.freed, self.quiet, self.gpu_short = None, now, 0.0, False
+        self.ref.base_fps = float(self.target)
+        if gpu_auto is not None:
+            gpu_auto.fps_floor = 0
+
+    def uncap(self, now):
+        """The game is not at a limit of its own, or not any more."""
+        if not self.ref.cap:
+            return
+        if now - self.capped < self.AGO_S:
+            self.cap_at, self.cap_s = now + self.cap_s, min(self.cap_s * 2, self.CAP_MAX_S)
+        else:
+            self.cap_at, self.cap_s = now, self.CAP_S
+        self.ref.cap, self.ref.base_fps = None, float(self.target)
 
     # ---- the loop
     def step(self, probe, gpu_auto):
@@ -2764,11 +2968,17 @@ class CpuAuto:
         dt, self.t = min(now - self.t, 1.0), now
         self.gpu = gpu_auto
         goal = self.ref.goal()
-        probe.late_ms = 1250 / goal
-        self.work.update(now, 1000.0 / goal)
+        probe.late_ms = 1250 / goal if self.aside is None else 0.0
         frames = probe.window(1.0)
         self.fps = frame_stats(frames)[0]
         absent = self.idle_fault = len(frames) < goal * 0.4  # loading without a picture, paused
+        if self.aside is not None:
+            self.state, self.judged, self.ref.sorted_to = "limit", now, now
+            self.at_limit(now, absent, gpu_auto)
+            if now - self.guard_t >= 2:
+                self.keep(now)
+            return
+        self.work.update(now, 1000.0 / goal)
         if self.ref.base is None or not self.work.ready or self.busy_with_cores:
             self.begun = self.judged = self.ref.sorted_to = now
             self.short_since = None
@@ -2780,7 +2990,7 @@ class CpuAuto:
         self.judge(now, goal, loading, fed, gpu_auto)
         if self.test is not None:
             if now - self.test[0] >= self.TEST_S:
-                self.finish(now, goal, gpu_auto)
+                self.finish(now, self.ref.best(), gpu_auto)
             return
         if self.trial is not None and now >= self.trial[0] and (gpu_auto is None or gpu_auto.check is None):
             _, self.margin, room = self.trial
@@ -2797,19 +3007,33 @@ class CpuAuto:
             share, speed = self.work.together((now - self.LOOKS_S) * 1000, now * 1000)
             self.common_t = now
             self.common = share * speed if self.common is None else self.common + (share * speed - self.common) * 0.1
-        best = min(goal, self.ref.base_fps or goal)  # what it does at full clocks
-        asks = self.measure(now, self.fps >= best * 0.985, slowest, loading or usual is None, self.ref.spare(), dt)
+        if self.ref.cap and self.fps > self.ref.cap * 1.04:
+            self.uncap(now)
+        best = self.ref.best()
+        # frames on time: a thread that is busy all the same is not what they wait for. Under the target that can only be said when it
+        # is the GPU that can't do more: else it may be this very thread
+        asks = self.measure(now, self.fps >= (goal if fed or self.gpu_short else self.target) * 0.985, slowest,
+                            loading or usual is None, self.ref.spare(), dt)
         fps, steady = self.ref.usual_fps(self.FAST_S), self.ref.usual_fps(self.LONG_S)
-        if not absent and fps is not None and (fps < best * self.lost() or steady < best * 0.975):
-            self.short(now, goal, min(fps, steady), fed or loading, gpu_auto)
+        if self.limited is not None:
+            self.at_limit(now, absent, gpu_auto)
+        elif not absent and fps is not None and (fps < best * self.lost() or steady < best * 0.975):
+            self.short(now, best, min(fps, steady), loading, fed, gpu_auto)
         else:
             self.short_since = None
             self.ease(now, gpu_auto)
-            if now - self.good_since > 60 and self.quiet_s > self.QUIET_S:
+            if self.ref.cap:
+                if now >= self.quiet and not absent and not loading and fps is not None and (gpu_auto is None or gpu_auto.check is None):
+                    self.begin(now, fps, gpu_auto)  # is that still all there is?
+            elif now - self.good_since > 60 and self.quiet_s > self.QUIET_S:
                 self.good_since, self.quiet_s = now, max(self.quiet_s / 2, self.QUIET_S)
         if self.test is None:
-            self.follow(now, self.place(now, asks))
-        self.state = ("recover" if self.short_since is not None or self.test is not None else
+            if self.limited is None or self.gpu_short or absent:
+                self.follow(now, self.place(now, asks))
+            else:
+                self.full(now)
+        self.state = ("limit" if self.limited is not None else
+                      "recover" if self.short_since is not None or self.test is not None else
                       "down" if now - self.changed < 2.5 else "hold")
         if not loading:
             for q, i in self.at.items():
@@ -2832,14 +3056,15 @@ class CpuAuto:
         """What the GPU's steps are judged against, brought up to date."""
         self.pace_t = now
         self.broken = self.work.blind()
+        if self.limited is not None:
+            return
         stats, paced = self.ref.stats(8.0), self.ref.stats(8.0, gpu=True)
         if stats is None or paced is None:
             return
         lead = self.lead
-        out = fed or lead is not None and lead.load >= self.FULL and self.at_ceiling()
-        if out and stats[0] < goal * 0.985 or self.ref.base_fps and stats[0] > self.ref.base_fps * 1.03:
-            self.ref.base_fps = min(stats[0], float(self.target))  # all it can do here; or it does better than thought
-        if out:
+        if self.ref.base_fps and stats[0] > self.ref.base_fps * 1.03:
+            self.ref.base_fps = min(stats[0], float(self.target))  # it does better than thought
+        if fed or lead is not None and lead.load >= self.FULL and self.at_ceiling():
             return
         busy = gpu_auto.load(self.FAST_S) if gpu_auto is not None else 0.0
         if stats[0] >= goal * 0.985 and paced[1] > self.ref.limit() and busy < 0.85 and (lead is None or lead.load < 0.85):
@@ -3187,14 +3412,60 @@ def clean_env():
     return env
 
 
+# Armada's power daemon puts its profile back. Its own tool can't start in an x86 Decky (installed before November 2026 and run through
+# FEX, whose Python has no gi): there busctl asks the daemon for the same thing, or the clocks would stay at the closed game's limits.
+RELOAD = ["/bin/sh", "-c", "/usr/bin/armada-power reload 2>/dev/null || exec /usr/bin/busctl --system call "
+                           "org.armada.Power /org/armada/Power org.armada.Power1 Reload"]
+
+
 def powerd_reload():
     try:
-        subprocess.run(["/usr/bin/armada-power", "reload"], timeout=15, env=clean_env(),
-                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
+        subprocess.run(RELOAD, timeout=15, env=clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
         return True
     except (OSError, subprocess.SubprocessError) as exc:
         decky.logger.warning(f"armada-power reload failed: {exc}")
         return False
+
+
+DEVICE_ENV = "/usr/libexec/armada/device-env"
+_RX_KIND = re.compile(r"(?m)^ARMADA_(LITTLE|BIG|PRIME)_CORES=(.*)$")
+
+
+def core_kinds(text, present, policies, power):
+    """The chip's small, big and prime cores. `text` is what Armada says about this device: it knows every chip it runs on (its big cores
+    include the prime ones), so one it learns later needs nothing here. Where it does not say, the small cores have less than half the
+    `power` (cpu_capacity) of the strongest one, and the prime ones are the last clock group."""
+    kinds = {}
+    for kind, cpus in _RX_KIND.findall(text):
+        kinds[kind] = [c for c in parse_cpus(cpus.replace("\\", "").strip(" '\"")) if c in present]
+    if not kinds.get("BIG"):
+        top = max(power.values(), default=0)
+        kinds["LITTLE"] = [c for c in present if power.get(c, 0) * 2 < top]
+        kinds["BIG"] = [c for c in present if c not in kinds["LITTLE"]]
+        kinds["PRIME"] = [c for c in ints(policies[-1]["cpus"]) if c in present] if len(policies) > 1 else []
+    return kinds.get("LITTLE", []), kinds["BIG"], kinds.get("PRIME", [])
+
+
+def core_sets(present, little, big, prime):
+    """The shortcuts over the core map: [name, the cores it turns off]. All, only the big and only the small ones, as Armada Control has
+    them; a chip without small cores (8 Elite) has its prime ones instead, alone or with two more. Two cores are always left."""
+    def only(kind):
+        return [c for c in present if c not in kind]
+    sets = [["only_big", only(big)], ["only_small", only(little)]] if little else [["few", only(prime)[2:]], ["only_big", only(prime)]]
+    sets = [s for s in sets if s[1] and len(present) - len(s[1]) >= Cores.MIN_ON]
+    return [["all", []]] + sets if sets else []
+
+
+def core_shortcuts():
+    try:
+        text = subprocess.run([DEVICE_ENV], timeout=5, env=clean_env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              check=True).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError) as exc:
+        decky.logger.warning(f"device-env: {exc}")
+        text = ""
+    present = Cores.present()
+    power = {c: int(read(os.path.join(CPU_SYS, f"cpu{c}", "cpu_capacity"), "0") or 0) for c in present}
+    return core_sets(present, *core_kinds(text, present, cpu_policies(), power))
 
 
 LIMITERS = ("gamescope", "mangohud", "off")
@@ -3498,6 +3769,7 @@ def migrate(games):
 
 class Plugin:
     games = {}
+    store_lock = threading.Lock()
     CORES_LIVE = False  # until the core tests have been tried next to CpuAuto in real games
     fps_next = cores_next = 0.0
     errors = passes = 0
@@ -3513,6 +3785,7 @@ class Plugin:
     missing = 0
     SOON_S = 0.04  # between two passes at least
     stopped = None
+    shutting = False
     auto_thread = None
     task = None
     auto = None
@@ -3531,6 +3804,9 @@ class Plugin:
     cores = None
     meter = None
     core_auto = None
+    core_sets = None
+    floors = collections.deque(maxlen=40)  # the GPU's minimum clock, the last times the panel asked (every 3 s, open or not)
+    floors_of = None
     policies = ()
     soft_key = None
     updater = None
@@ -3546,12 +3822,23 @@ class Plugin:
             self.games = {}
 
     def store(self):
-        os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
-        tmp = SETTINGS + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.games, f, indent=2, sort_keys=True)
-            f.write("\n")
-        os.replace(tmp, SETTINGS)
+        with self.store_lock:  # the panel, the controllers and a new game may all want to write
+            os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
+            tmp = SETTINGS + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(dict(self.games), f, indent=2, sort_keys=True)
+                f.write("\n")
+            os.replace(tmp, SETTINGS)
+
+    async def new_games(self):
+        """Settings for the games opened for the first time (see untouched): the panel is ready for the player to start from there."""
+        new = sorted(appid for appid in self.scan.launched if appid not in self.games)
+        if not new or self.shutting:
+            return
+        for appid in new:
+            self.games[appid] = {"enabled": True, "untouched": True, "mode": "off", "cpu": {}, "v": 3}
+        decky.logger.info(f"first time for {', '.join(new)}: settings made, nothing applied until one is chosen")
+        await asyncio.to_thread(self.store)
 
     # ---- applying -------------------------------------------------------------------------------------------
     def apply(self, cfg, first):
@@ -3620,6 +3907,8 @@ class Plugin:
 
     def update_cores(self, cfg):
         """Turns off what this game's profile asks for (nothing without a game)."""
+        if self.shutting:
+            return  # they are all on again, and stay so
         off = set(manual_off(cfg))
         if self.core_auto is not None and cfg:
             off |= self.core_auto.off if self.core_auto.state == "on" else set()
@@ -3840,13 +4129,14 @@ class Plugin:
                 self.fps.write_all()
 
     def tick(self):
+        if self.shutting:
+            return
         games = self.scan.games()
         running = set(games)
         self.running = sorted(running)
         target = None
         for appid in sorted(running):
-            cfg = self.games.get(appid)
-            if isinstance(cfg, dict) and cfg.get("enabled", True):
+            if applies(self.games.get(appid)):
                 target = appid
                 break
         self.update_controllers(target, games.get(target, []))
@@ -3867,7 +4157,7 @@ class Plugin:
                 self.update_cores(self.games[target])
             self.apply(self.games[target], first)
             return
-        if self.active and self.active in running and not self.games.get(self.active, {}).get("enabled", False):
+        if self.active and self.active in running and not applies(self.games.get(self.active)):
             self.missing = MISSING_TICKS  # turned off or removed while running: restore now
         if self.active:
             # Steam relaunches some games right after start (Sifu: a ~2 s gap); wait before restoring.
@@ -3880,16 +4170,19 @@ class Plugin:
             with self.core_lock:
                 self.update_cores(None)  # before the reload: it writes the caps of every policy
             powerd_reload()
+            self.floors.clear()
             # Again a little later: Vela's GPU floor restores its own saved min on its 10 s pass.
             self.restore_at = time.monotonic() + 12
         elif self.restore_at and time.monotonic() >= self.restore_at:
             self.restore_at = None
             powerd_reload()
+            self.floors.clear()
 
     async def loop(self):
         while True:
             try:
                 await asyncio.to_thread(self.tick)
+                await self.new_games()
             except Exception as exc:
                 decky.logger.error(f"tick: {exc!r}")
             await asyncio.sleep(TICK_S)
@@ -3899,14 +4192,24 @@ class Plugin:
         policies = await asyncio.to_thread(self.known_policies)
         await asyncio.to_thread(self.meter.update, self.game_pids())
         gpu = await asyncio.to_thread(gpu_device)
+        if gpu:  # the driver raises it for 50 ms when a frame is late, and the settings of a game start from what the panel shows
+            limits = (self.active, gpu["max"], tuple(p["max"] for p in policies))
+            if limits != self.floors_of:  # another profile of Armada, or the end of a game with settings: start over
+                self.floors_of = limits
+                self.floors.clear()
+            self.floors.append(gpu["min"])
+            gpu["min"] = min(self.floors, default=gpu["min"])
         running = list(self.running)  # from the last tick (every 2 s)
         auto, fps, ref = self.auto, self.fps, self.ref
         core_auto = self.core_auto
+        if self.core_sets is None:
+            self.core_sets = await asyncio.to_thread(core_shortcuts)
         online = Cores.online()
         busy = dict(self.meter.busy)
         used, crit = self.meter.used(), self.meter.crit()
         return {
             "cores": [{"id": c, "on": c in online and c not in self.cores.ban, "busy": round(busy.get(c, 0.0), 2)} for c in Cores.present()],
+            "core_sets": self.core_sets,
             "core_tests": fps is None or not fps.LIVE or self.CORES_LIVE,
             "core_auto": None if core_auto is None else {
                 "appid": self.fps_appid, "state": core_auto.state, "off": sorted(core_auto.off or core_auto.cand
@@ -3964,11 +4267,14 @@ class Plugin:
             clean["limiter"] = cfg["limiter"]
         if cfg.get("mh_method") in MANGOHUD_METHODS:
             clean["mh_method"] = cfg["mh_method"]
-        # the layer reads it when the game starts and live after: it must exist before the next launch
-        try:
-            await asyncio.to_thread(write_mangohud_conf, appid, mangohud_fps(clean), mangohud_method(clean))
-        except OSError as exc:
-            decky.logger.warning(f"mangohud config: {exc}")
+        if untouched(cfg):
+            clean["untouched"] = True  # only switched off, or on again
+        else:
+            # the layer reads it when the game starts and live after: it must exist before the next launch
+            try:
+                await asyncio.to_thread(write_mangohud_conf, appid, mangohud_fps(clean), mangohud_method(clean))
+            except OSError as exc:
+                decky.logger.warning(f"mangohud config: {exc}")
         # learned floors are the backend's: keep the stored ones (the panel may hold an older copy)
         learned = (self.games.get(appid) or {}).get("fps_learned")
         if isinstance(learned, dict):
@@ -4046,7 +4352,7 @@ class Plugin:
         self.scan, self.running = ProcScan(), ()
         self.limiter = FpsLimiter()
         for appid, cfg in self.games.items():
-            if str(appid).isdigit():
+            if str(appid).isdigit() and not untouched(cfg):
                 try:
                     write_mangohud_conf(appid, mangohud_fps(cfg), mangohud_method(cfg))
                 except OSError as exc:
@@ -4060,15 +4366,24 @@ class Plugin:
         self.auto_thread = threading.Thread(target=self.auto_run, name="epj-auto", daemon=True)
         self.auto_thread.start()
         self.update_task = asyncio.get_event_loop().create_task(self.update_loop())
+        try:
+            signal.signal(signal.SIGTERM, self.stop_now)
+            signal.siginterrupt(signal.SIGTERM, False)
+        except ValueError as exc:
+            decky.logger.warning(f"stop signal: {exc}")
         decky.logger.info(f"Aparejo ready, {len(self.games)} game(s)")
 
-    async def _unload(self):
+    def shut(self):
+        """Puts back everything this plugin changed, once. False when that was done or begun before."""
+        if self.shutting:
+            return False
+        self.shutting = True
         for task in (self.task, self.update_task):
             if task:
                 task.cancel()
         if self.stopped is not None:
             self.stopped.set()
-            await asyncio.to_thread(self.auto_thread.join, 1.0)
+            self.auto_thread.join(1.0)
         self.auto = None
         if self.fps is not None:
             self.fps.close()
@@ -4078,13 +4393,35 @@ class Plugin:
         if self.probe is not None:
             self.probe.close()
             self.probe = None
-        with self.core_lock:
-            self.cores.apply(())
+        if self.cores is not None:
+            with self.core_lock:
+                self.cores.apply(())
         if self.active:
             # Don't wait for it: Decky kills a plugin that takes more than a few seconds to unload.
             try:
-                subprocess.Popen(["/usr/bin/armada-power", "reload"], env=clean_env(), start_new_session=True,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.Popen(RELOAD, env=clean_env(), start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError as exc:
                 decky.logger.warning(f"armada-power reload failed: {exc}")
             self.active = None
+        for appid in self.games:  # the next start sets them again; if there is none, no game stays locked
+            if os.path.exists(mangohud_conf(appid)):
+                try:
+                    write_mangohud_conf(appid, 0)
+                except OSError as exc:
+                    decky.logger.warning(f"mangohud config: {exc}")
+        decky.logger.info("Aparejo stopped: everything is back as it was")
+        return True
+
+    def stop_now(self, *_):
+        """SIGTERM, Decky's request to stop. Decky 3.3 closes its connection to the plugin right after it, and its own reader then goes round
+        on the closed connection without giving the event loop another turn: _unload is not reached, and five seconds later the plugin is
+        killed with the game's clocks still in place. A signal handler is run even so."""
+        try:
+            if not self.shut():
+                return
+        except Exception as exc:
+            decky.logger.error(f"stop: {exc!r}", exc_info=True)
+        os._exit(0)
+
+    async def _unload(self):
+        self.shut()

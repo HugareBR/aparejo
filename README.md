@@ -10,8 +10,10 @@ you play.
 
 ## What it does
 
-- **Per-game profiles.** Your settings are saved for each game and come back on their own when the game starts.
-  Outside your profiled games, Armada's own power profile applies as usual.
+- **Per-game profiles.** The first time you open a game, its profile is already in the panel, and empty: nothing is limited,
+  nothing is automatic and no clock is touched until you change something there. From then on your settings are saved for that
+  game and come back on their own when it starts. Outside games, and in the games you turn it off for, Armada's own power profile
+  applies as usual.
 - **Automatic mode**, pick what is tuned:
   - **Fixed**: CPU and GPU caps you choose by hand.
   - **GPU**: the GPU is kept at the lowest clock that keeps up with the game.
@@ -21,16 +23,18 @@ you play.
   of the GPU is undone if the game gets slower or starts to stutter, and a frame that is late because of the CPU
   raises its clocks at once.
 - **FPS lock**, so the game runs exactly at the target:
-  - **Steam** – Steam's own frame limiter (gamescope), switched on for the game and restored when it closes.
+  - **Steam** – Steam's own frame limiter (gamescope), switched on for the game and restored when it closes. It only holds
+    rates that divide the screen's Hz evenly: 60, 30, 20 or 15 FPS on a 60 Hz screen. For 40, 45 or 50 there, use MangoHud.
   - **MangoHud** – an invisible MangoHud layer inside the game; turns on, off or to a new value with the game running.
     Its **lock type** can be chosen: *Early* (waits before showing each frame: the most even frame pacing, a little
     more input delay; the default) or *Late* (waits after: the lowest input delay, MangoHud's own default).
   - **Game** – leave it to the game's own limiter.
   The lock and the target work in every mode, fixed clocks included.
-- **CPU cores.** Choose which cores each game may use, with one tap (all, the big ones + 2, only the big ones) or
-  core by core on a small map that shows how busy each one is. Core 0 cannot be switched off by the system, so there
+- **CPU cores.** Choose which cores each game may use, core by core on a small map that shows how busy each one is, or with one
+  tap: all, only the big ones or only the small ones, taken from what Armada knows about your chip (on the Snapdragon
+  8 Elite, which has no small cores: all, the big ones + 2 or only the big ones). Core 0 cannot be switched off by the system, so there
   the game is only kept away from it. Every core comes back when the game closes. The automatic core tests of 0.3 are
-  paused in 0.4.0: they have not been tried together with the new CPU control yet.
+  paused since 0.4.0: they have not been tried together with the new CPU control yet.
 
   <img src="docs/cores.png" alt="CPU cores in the Aparejo panel" width="380">
 
@@ -44,7 +48,25 @@ you play.
 
 ## Measured results
 
-All measurements were made on an AYN Odin 3. How much is saved depends on the device and the game.
+All measurements were made on an AYN Odin 3, except the ones under *AYN Odin 2*. How much is saved depends on the device
+and the game.
+
+### AYN Odin 2
+
+Metro 2033 at 1280x720 (2026-12-23), whole-device power. Aparejo (CPU + GPU) and no plugin (Armada "Balanced") took turns of a
+minute in the same session, six or seven turns each. The first seconds after each switch are left out. A late frame took over
+20 % longer than the target frame time.
+
+| Main menu, high quality | | Power | Average FPS | Late frames per minute | 99th-percentile frame time | Change from one frame to the next |
+|---|---|---|---|---|---|---|
+| 30 FPS target | No plugin | 4.72 W | 30.0 | 231 | 54.1 ms | 8.4 ms |
+| | Aparejo | **4.23 W (−10 %)** | 30.0 | **47** | **42.7 ms** | **3.0 ms** |
+| 60 FPS target | No plugin | 7.63 W | 59.0 | 273 | 30.4 ms | 3.0 ms |
+| | Aparejo | 7.78 W, within the noise | 59.4 | **128** | **25.4 ms** | **2.0 ms** |
+
+At 30 FPS the power was lower in all six pairs of turns. At 60 FPS the frames came more evenly for about the same power, in low
+quality too (6.6 W in both, 290 and 192 late frames per minute). The game's own benchmark is too heavy for 60 FPS here, and both ran
+the same within the noise: 46.0 FPS at 7.76 W without the plugin, 47.6 FPS at 7.90 W with it.
 
 ### 0.4.0 against 0.3.1: steadier frames
 
@@ -113,8 +135,9 @@ FPS lock (Yakuza, fixed clocks, 30 FPS): the game's own cap 9.71 W, MangoHud 9.5
   performance counters. How busy a thread looks says little, because many games spin while they wait for the next
   frame; such a loop goes over the same few bytes of memory, so it can be told apart and left out. The rest gives the
   clock the threads need to be ready in time, and the CPU is locked there (min = max). The smallest cores that can do
-  the work get it, and the big ones stay slower, because the same work costs about twice the energy there. All of this
-  takes 2 to 4 % of one core.
+  the work get it, and the big ones stay slower, because the same work costs about twice the energy there. In games where
+  the CPU and the GPU take turns within a frame, the work goes to the next bigger cores if those are much faster. All of
+  this takes 2 to 4 % of one core on the Odin 3, and 5 to 9 % on the Odin 2.
 - **Late frames.** Each one is sorted by its cause: the CPU if the game's threads worked through it, the GPU if that was
   busy, neither if the game was loading. After a late frame of the CPU's the clocks stay higher for three seconds, and
   where such frames keep coming the lowest clock allowed rises as well. Both are switched off for a while in games
@@ -127,36 +150,54 @@ FPS lock (Yakuza, fixed clocks, 30 FPS): the game's own cap 9.71 W, MangoHud 9.5
   CPU or the NPU.
 - **Fallback.** Where the performance counters are not available, or miss much of the work, the CPU goes by the frames
   alone, as in 0.3.1: down one step every few seconds, and up when a frame is late.
-- **Target relative to the game.** If a game cannot reach the target even at full clocks, Aparejo aims at what the
-  game actually does instead, so it still saves power without making it slower.
-- **Clean exit.** When the game closes, the clocks, Armada's power profile and Steam's limiter settings are put back.
-  If the plugin is stopped before it can do that, the CPU clocks are put back the next time it starts.
+- **A target out of reach.** While a game cannot reach the target, Aparejo steps aside: the clocks are left to the system, under
+  your ceilings, so the game runs as fast as without the plugin. Aparejo takes over again as soon as the target is held. Only
+  where the GPU is clearly what is short does it stay, and gives the CPU just what it needs. When the frame rate stands still
+  below the target although neither is busy, it is a limit of the game's own (a film at 30 FPS, for example): Aparejo then
+  holds that rate, and saves power there too.
+- **Clean exit.** When the game closes, the clocks, Armada's power profile and Steam's limiter settings are put back. The
+  same happens, within a second, when the plugin is updated, turned off or removed while a game runs. If it is ever killed
+  before it can do that, the CPU clocks are put back the next time it starts.
 
 ## Requirements
 
 - A handheld running **Armada OS**, in Steam game mode (gamescope). There is no list of supported models: Aparejo reads
   the core groups, the clocks and the GPU from the device itself, and only uses clocks the system already offers (no
   overclocking).
-- Decky Loader 3.x. The plugin runs with root (`"flags": ["root"]`) to read frame times and set clocks.
+- Decky Loader 3.x. The plugin runs with root (`"flags": ["root"]`) to read frame times and set clocks. Armada installs a
+  native (ARM) Decky since November 2026; with an older x86 one, which runs through an emulator, Aparejo works but the
+  performance counters are closed to it, so the CPU goes by the frames alone (see *Fallback* above).
+
+### Tested devices
+
+| Device | Chip | State |
+|---|---|---|
+| AYN Odin 3 | Snapdragon 8 Elite | Tested. This is where Aparejo is developed. |
+| AYN Odin 2 | Snapdragon 8 Gen 2 | Tested since 0.4.1: every control of the panel, clocks, cores, FPS locks, and updating and removing the plugin with a game open. |
+| Other handhelds with Armada OS | Snapdragon 865, 8 Gen 3 and others | Not tested yet. 0.4.1 should work better on them than earlier versions: it takes the core groups from Armada's own table for each chip. |
+
+Reports from other devices are welcome, also when everything works.
 
 ## Install
 
 1. In Decky's settings, turn on *Developer mode*.
-2. In *Developer*, use *Install plugin from URL* with the link of `Aparejo-v0.4.0.zip` from the
+2. In *Developer*, use *Install plugin from URL* with the link of `Aparejo-v0.4.1.zip` from the
    [latest release](../../releases/latest).
 
 Or by hand, from a terminal on the device:
 
 ```bash
-unzip Aparejo-v0.4.0.zip -d /tmp/aparejo
+unzip Aparejo-v0.4.1.zip -d /tmp/aparejo
 sudo cp -r /tmp/aparejo/Aparejo ~/homebrew/plugins/
 sudo systemctl restart plugin_loader
 ```
 
 ## Use
 
-1. Start a game and open the Aparejo panel in the quick access menu.
-2. Turn on **Own settings**, choose **Automatic → CPU + GPU** and an **FPS target** (30 is a good start).
+1. Start a game and open the Aparejo panel in the quick access menu. The game's profile is there already; nothing changes until
+   you choose something.
+2. Choose the **FPS target**. A heavy game that cannot hold 60 runs more evenly at 30, and saves far more. Set **Automatic** to
+   **CPU + GPU** to save the most.
 3. Pick how to **lock the FPS**: Steam, MangoHud or the game itself. With MangoHud, also pick its **lock type**
    (*Early* for the smoothest pacing, *Late* for the lowest input delay).
 4. Play. Within about half a minute the clocks follow the game; the status box shows them live.
@@ -167,7 +208,7 @@ at Armada's defaults: when a game falls behind, the clocks go up to them.
 ## Known limitations
 
 - Steam's frame limiter does not hold some native ARM ports (for example The Last of Us port); use MangoHud there.
-- MangoHud works from the next launch of a game after its profile is made.
+- MangoHud works from the next launch of a game after you first change something for it in the panel.
 - Under Steam's limiter gamescope reports frame-time spikes that the screen does not show. They are not held against a
   GPU clock there; FPS and the 97th percentile decide.
 - Some games pace their frames worse the faster the CPU is (Far Cry 2). Aparejo notices when faster clocks do not help
@@ -175,7 +216,7 @@ at Armada's defaults: when a game falls behind, the clocks go up to them.
 - In calm scenes 0.4.0 can draw a little more than 0.3.1, because the clocks stay higher while late frames keep coming.
 - Fewer cores do not always use less power: the ones left have to work faster. On the games measured the difference
   was small.
-- Developed and tested on an AYN Odin 3. Reports from other Armada devices are welcome.
+- Tested on an AYN Odin 3 and an AYN Odin 2 only. Reports from other Armada devices are welcome.
 
 ## License
 
